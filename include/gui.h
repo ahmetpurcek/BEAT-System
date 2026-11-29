@@ -28,18 +28,18 @@
 #define COLOR_HEADER_BG     (Color){ 10,  10,  12, 255 }  /* siyah */
 #define COLOR_TERMINAL_BG   (Color){  6,   6,   8, 255 }  /* siyah */
 
-/* Aksanlar — kirmizi, sonra kirmiziyla uyumlu koyu sari */
-#define COLOR_ACCENT        (Color){ 196,  42,  44, 255 }  /* kirmizi */
-#define COLOR_ACCENT2       (Color){ 176, 140,  42, 255 }  /* koyu sari */
-#define COLOR_GREEN         (Color){  72, 158, 108, 255 }  /* kucuk: acik */
-#define COLOR_AMBER         (Color){ 176, 140,  42, 255 }
-#define COLOR_RED           (Color){ 214,  64,  58, 255 }
+/* Aksanlar — canli/doygun tonlar (koyu zemin uzerinde parlak okunur) */
+#define COLOR_ACCENT        (Color){ 240,  52,  58, 255 }  /* canli kirmizi */
+#define COLOR_ACCENT2       (Color){ 250, 176,  36, 255 }  /* canli amber */
+#define COLOR_GREEN         (Color){  38, 214, 126, 255 }  /* canli yesil */
+#define COLOR_AMBER         (Color){ 250, 170,  34, 255 }
+#define COLOR_RED           (Color){ 245,  72,  68, 255 }
 
 /* Onem derecesi (kucuk rozetler, ayirt edilebilir):
  * KRITIK=kirmizi, YUKSEK=turuncu, ORTA=koyu sari, DUSUK=yesil. */
-#define COLOR_ORANGE        (Color){ 188,  92,  40, 255 }
-#define COLOR_YELLOW        (Color){ 196, 164,  58, 255 }
-#define COLOR_CYAN          (Color){ 176, 172, 166, 255 }  /* protokol: acik gri */
+#define COLOR_ORANGE        (Color){ 255, 132,  44, 255 }
+#define COLOR_YELLOW        (Color){ 252, 216,  58, 255 }
+#define COLOR_CYAN          (Color){  62, 214, 242, 255 }  /* canli cyan (TCP) */
 
 /* Metin */
 #define COLOR_TEXT          (Color){ 236, 232, 226, 255 }
@@ -47,7 +47,7 @@
 #define COLOR_TEXT_DIM      (Color){ 138, 132, 126, 255 }
 
 /* Etkilesim */
-#define COLOR_SELECTED      (Color){ 196,  42,  44,  52 }
+#define COLOR_SELECTED      (Color){ 240,  52,  58,  60 }
 #define COLOR_SCROLLBAR     (Color){ 122,  78,  72, 190 }
 
 /* ========== Tabs ========== */

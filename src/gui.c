@@ -1021,11 +1021,22 @@ static void draw_header(int W) {
   int stx = (int)mon_btn.x - 8 - stw; /* durum yazisinin sol kenari */
   draw_led((float)(stx - 11), 24.0f, 3.5f, stc, monitoring);
   DrawTextC(stt, stx, 19, 8, stc);
-  if (GuiButton(mon_btn, monitoring ? "DURDUR" : "AĞI İZLE")) {
-    if (monitoring)
-      capture_stop_all();
-    else
-      capture_start_all();
+  {
+    int mhov = CheckCollisionPointRec(GetMousePosition(), mon_btn);
+    Color bcol = monitoring ? COLOR_RED : COLOR_GREEN;
+    DrawRectangleRounded(mon_btn, 0.35f, 6, ui_alpha(bcol, mhov ? 150 : 65));
+    DrawRectangleRoundedLinesEx(mon_btn, 0.35f, 6, 1.0f,
+                                ui_alpha(bcol, mhov ? 245 : 200));
+    const char *mlbl = monitoring ? "DURDUR" : "AĞI İZLE";
+    int mlw = ui_text_w(mlbl, 10);
+    DrawTextC(mlbl, (int)(mon_btn.x + (mon_btn.width - mlw) / 2),
+              (int)(mon_btn.y + 7), 10, COLOR_TEXT);
+    if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      if (monitoring)
+        capture_stop_all();
+      else
+        capture_start_all();
+    }
   }
   /* Bos liste uyarisi: buton izleme baslatamaz, nedenini goster */
   if (g_mon_notice[0] && (GetTime() - g_mon_notice_ts) < 4.0)
@@ -1368,11 +1379,12 @@ static void draw_panel_dashboard(int W, int H) {
     Rectangle mbtn = {btn_x - 40, iy + 8, 34, 22};
     int mon_act = mon_list_has(d->ip);
     int mhov = CheckCollisionPointRec(GetMousePosition(), mbtn);
-    Color mcol = mon_act ? COLOR_GREEN : COLOR_ACCENT;
-    DrawRectangleRounded(mbtn, 0.3f, 6, ui_alpha(mcol, mhov ? 100 : 55));
-    DrawRectangleRoundedLinesEx(mbtn, 0.3f, 6, 1.0f, ui_alpha(mcol, 190));
+    /* Izlenmiyor: yesil (ekle) — izleniyor: cyan (listedе) — KES/AÇ ile karismaz */
+    Color mcol = mon_act ? COLOR_CYAN : COLOR_GREEN;
+    DrawRectangleRounded(mbtn, 0.3f, 6, ui_alpha(mcol, mhov ? 150 : 80));
+    DrawRectangleRoundedLinesEx(mbtn, 0.3f, 6, 1.0f, ui_alpha(mcol, 235));
     DrawTextC("İZLE", mbtn.x + (34 - ui_text_w("İZLE", 8)) / 2, iy + 15, 8,
-              mon_act ? COLOR_TEXT : ui_mix(mcol, COLOR_TEXT, 0.55f));
+              COLOR_TEXT);
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       mon_list_toggle(d->ip);
       continue;
@@ -1388,9 +1400,10 @@ static void draw_panel_dashboard(int W, int H) {
     Rectangle tbtn = {btn_x, iy + 8, 36, 22};
     int bhov = CheckCollisionPointRec(GetMousePosition(), tbtn);
     if (can_toggle) {
-      Color bcol = is_blk ? COLOR_GREEN : COLOR_RED;
-      DrawRectangleRounded(tbtn, 0.3f, 6, ui_alpha(bcol, bhov ? 100 : 55));
-      DrawRectangleRoundedLinesEx(tbtn, 0.3f, 6, 1.0f, ui_alpha(bcol, 190));
+      /* KES: kirmizi — AÇ (engeli kaldir): amber; İZLE yesil/cyan */
+      Color bcol = is_blk ? COLOR_AMBER : COLOR_RED;
+      DrawRectangleRounded(tbtn, 0.3f, 6, ui_alpha(bcol, bhov ? 150 : 80));
+      DrawRectangleRoundedLinesEx(tbtn, 0.3f, 6, 1.0f, ui_alpha(bcol, 235));
       DrawTextC(is_blk ? "AÇ" : "KES",
                 tbtn.x + (36 - MeasureText(is_blk ? "AÇ" : "KES", 8)) / 2,
                 iy + 15, 8, COLOR_TEXT);

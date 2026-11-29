@@ -1,300 +1,283 @@
 # BEAT System
 
-**Tek pencereden yerel ağ güvenliği:** cihaz keşfi, canlı trafik görünürlüğü,
-kural tabanlı saldırı tespiti (IDS), aktif müdahale (ağdan kesme / site
-karartma) ve **IP kamera keşfi → otonom erişim → uygulama-içi canlı izleme** —
-hepsi C11 ile yazılmış, Raylib tabanlı tek bir masaüstü uygulamasında.
+**Linux LAN security console — discovery, capture, IDS, active response, and IP-camera assessment in one window.**
+
+BEAT System is a C11 desktop application built on Raylib/raygui. It watches a LAN segment, turns one packet/device pipeline into several views (packet list, alerts, per-site observations), and can act on the network through raw packet injection and iptables.
+
+The user interface is in Turkish. UI labels are quoted in this document exactly as they appear on screen.
+
+> **Authorized use only.** Use BEAT only on networks and devices you own or have explicit permission to test. See [Legal](#11-legal).
 
 ---
 
-## 1. BEAT System nedir?
+## Contents
 
-BEAT System, bir ağ segmentini gözlemleyen ve gerektiğinde o segmente
-**müdahale eden** bütünleşik bir konsoldur. Uygulama, birbirinden kopuk
-araçların toplamı değil; **tek bir veri hattı** üzerinde çalışan katmanlardan
-oluşur. Aynı paket, aynı cihaz ve aynı kural kümesi hem ekranda gösterilir,
-hem IDS tarafından puanlanır, hem de müdahale motorlarına girdi olur.
+1. [Overview](#1-overview)
+2. [Features](#2-features)
+3. [Requirements](#3-requirements)
+4. [Installation (Kali/Debian)](#4-installation-kalidebian)
+5. [Build](#5-build)
+6. [Running](#6-running)
+7. [GUI tour](#7-gui-tour)
+8. [Camera workflow (SENTINEL tab)](#8-camera-workflow-sentinel-tab)
+9. [Project layout](#9-project-layout)
+10. [Limits and operational notes](#10-limits-and-operational-notes)
+11. [Legal](#11-legal)
 
-İş akışı beş aşamada ilerler ve her aşama bir sonrakini besler:
+---
 
-| Aşama | Ne yapar | Motor |
+## 1. Overview
+
+BEAT is not a collection of unrelated scripts. The same `PacketRecord` produced by the capture layer feeds the packet viewer, the IDS and the site-blocking engine. Device discovery feeds the watchlist, which in turn bounds what the IDS and the capture session will process.
+
+| Stage | Engine | Result |
 |---|---|---|
-| **1. Keşif** | Ağdaki cihazları bulur, sınıflandırır (yönlendirici, bilgisayar, mobil, IoT) | `arp_scanner` |
-| **2. Kapsam seçimi** | Hangi cihazların izleneceğini belirler; tüm motorlar bu listeye bağlanır | **İzleme Listesi (scope)** |
-| **3. Görünürlük** | Trafiği paket bazında yakalar, katman katman çözer, filtrelenebilir liste sunar | `network_monitor` + `filter_engine` |
-| **4. Tespit** | Çözülen trafiği kurallardan geçirir, saldırı/kurban skorları üretir | `network_ids` |
-| **5. Müdahale** | Seçilen cihazı ağdan keser veya seçilen siteyi karartır | `site_block` |
+| 1. Discovery | `arp_scanner` | Devices on the local segment, with vendor/hostname and device class |
+| 2. Scope | `gui_scope` → `ids_scope_set()` / `site_block_set_scope()` | Watchlist (`İZLEME LİSTESİ`) used by capture and IDS |
+| 3. Visibility | `network_monitor` + `filter_engine` | Dissected packets, PDU/hex view, display filter, `.pcap` export |
+| 4. Detection | `network_ids` | Signature and behavioural alerts with severity, score, confidence and evidence bits |
+| 5. Response | `arp_block`, `site_block` + `raw_inject` | ARP black-hole, DNS sinkhole / TCP RST / ICMP, iptables `BEAT_SB` |
 
-Buna ek olarak hedef bazlı derinlemesine inceleme için `port_scanner` (stealth
-port/servis/zafiyet taraması) ayrı bir araç sekmesinde sunulur.
-
-Aynı konsol, **IP kameralarına özel paralel bir hat** da çalıştırır: kameraları
-bulur (`camera_discovery`), bilinen zafiyet/kimlik yollarını sondalar
-(`camera_vuln`), otonom veya elle erişim kurar (`camera_access`) ve görüntüyü
-uygulama penceresi içinde canlı gösterir (`video_stream`). Bu hat, aşağıdaki
-klasik IDS hattından bağımsız ilerler ama aynı ağ keşfi ve aynı tek-pencere
-felsefesini paylaşır.
-
-### Veri hattı (modüller nasıl bağlanıyor?)
+A separate camera line runs beside the IDS pipeline:
 
 ```
-          ┌───────────────────────────────────────────────┐
-          │                 BEAT System                   │
-          └──────────────────────┬────────────────────────┘
-                                 │
-[1] KEŞİF ───────────────────────┤
-  arp_scanner: raw ARP sweep + ip neigh
-                                 │
-                                 ▼
-                   ┌─────────────┬─────────────┐
-                   │       İzleme Listesi      │
-                   │          (scope)          │
-                   └─────────────┬─────────────┘
-                                 │
-[2] GÖRÜNÜRLÜK ──────────────────┤
-  network_monitor (libpcap) → filter_engine
-  └─ L2..L7 dissector, app_domain (DNS / TLS SNI / HTTP / QUIC)
-                                 │
-[3] TESPİT ──────────────────────┤
-  network_ids (~20 kural) → skor + alarm
-  └─ GUI: Alarm Merkezi + Tehdit Haritası
-                                 │
-[4] MÜDAHALE ────────────────────┤
-  site_block (Karartma)
-  └─ raw_inject: yalnızca listedeki hedefler
-                                 │
-                                 ▼
+arp_scanner ──► İZLEME LİSTESİ (scope) ──► network_monitor ──► filter_engine ──► Paket İzleme
+                                              │
+                                              ├──► network_ids ──► Alarm Merkezi / headless JSONL
+                                              └──► site_block ──► raw_inject + iptables BEAT_SB
 
-Bağımsız yüzeyler (İzleme Listesi'ne BAKMAZ):
-                  ┌──────────────────────────────────┐
-                  │  • Port Tarayıcı (manuel hedef)  │
-                  │  • ARP Black-Hole (KES/AÇ)       │
-                  └──────────────────────────────────┘
+arp_block ──► KES / AÇ (per device, raw ARP)
+
+camera line (independent of the watchlist)
+sentinel_discovery ──► sentinel_vuln ──► sentinel_access ──► sentinel_video (ffmpeg)
+                              └──────── sentinel_net (TCP/TLS/HTTP/ONVIF helpers)
 ```
 
-**Kritik bağ:** `network_monitor` çözücüsü, uygulama katmanından çıkardığı alan
-adını (`app_domain`: DNS / TLS SNI / HTTP Host / QUIC SNI) paket kaydına
-*yapısal* olarak yazar. IDS ve `site_block` aynı alanı tek kaynaktan okur —
-yani "hangi cihaz hangi siteye gitti" bilgisi tek yerde üretilir ve tüm
-modüller aynı gerçeği görür.
+### 1.1 Scope semantics
 
-### Kamera hattı (paralel, IDS'ten bağımsız)
+The watchlist is the IDS scope boundary. Its behaviour is not identical on every surface:
 
-Kamera hattı, yukarıdaki IDS/İzleme-Listesi veri hattından **ayrı** çalışır ve
-İzleme Listesi'ne bağlı değildir. Kendi keşif → erişim → izleme zincirini
-kurar:
-
-```
-  camera_discovery ──────────────► CameraDevice[] (kanıt + güven skoru)
-    • ARP + kamera imzalı port taraması
-    • RTSP OPTIONS/DESCRIBE sondası
-    • HTTP web arayüzü imzası
-    • ONVIF WS-Discovery (3702)
-    • SSDP/UPnP (1900) + mDNS (5353)
-    • MAC OUI kamera üreticisi
-    └─ self IP / gateway / broadcast / multicast / link-local DIŞLANIR
-                                 │
-                                 ▼
-  camera_vuln ───────────────────┤  parmak izi + zafiyet
-    • device-info endpoint (model/firmware/seril)
-    • Hikvision ISAPI / Dahua RPC2 / Xiongmai backdoor sondaları
-    • ONVIF device-service (WS-UsernameToken / Basic / Digest)
-                                 │
-                                 ▼
-  camera_access ─────────────────┤  otonom erişim (arka plan işçi)
-    • RTSP yol keşfi + kimliksiz açık akış
-    • varsayılan kimlik DB (~96) + harici wordlist
-    • Basic/Digest doğrulama + HTTP snapshot
-                                 │
-                                 ▼
-  video_stream ──────────────────┘  uygulama-içi izleme
-    • görünmez ffmpeg alt-süreci → RGB kare → Texture2D
-    • çoklu akış grid, snapshot, kayıt, otomatik reconnect
-```
-
-### İzleme Listesi (Scope)
-
-Diyagramda gördüğünüz gibi **port taraması dışındaki her şey İzleme
-Listesi'ne bağlı çalışır.** Bu liste; paket izleme görünümünü, IDS motorunu,
-alarm görünümünü ve site karartmanın gözlem kapsamını tek tek değil, birlikte
-yönetir:
-
-| Liste durumu | Paket İzleme görünümü | IDS motoru | Alarm görünümü | Site karartma gözlemi |
-|---|---|---|---|---|
-| **Dolu** | Yalnızca listedeki cihazların trafiği gösterilir | Yalnızca listedeki trafik kurallardan geçer | En az bir ucu listede olan alarmlar gösterilir | Yalnızca listedeki cihazlar izlenir |
-| **Boş** | Görünüm boştur, izleme çalışmaz | IDS tamamen pasiftir, paket işlenmez | Alarm gösterilmez | Tüm ağ gözlenir (kural yoksa karartma olmaz) |
-
-> **İpucu:** Başlamak için keşfin bulduğu cihazları tek seferde listeye almak
-> üzere Kontrol Paneli'ndeki **TÜMÜNÜ EKLE** düğmesini kullanın. Boş bir listeyle
-> GUI'de paket izleme görünümü çalışmaz ve IDS **pasif** kalır.
-
-**İzleme Listesi'ne bakmayan üç yüzey** diyagramda ayrı kutuda gösterilmiştir:
-`port_scanner` (hedefi manuel seçersiniz), ARP Black-Hole **KES/AÇ**
-(cihaz satırından tek tıkla tetiklenir) ve **kamera hattı**. Bunlar dışındaki
-tüm işlevler, izleme listesinin dolu olmasına bağlıdır.
-
----
-
-## 2. Özellikler
-
-| Modül | Açıklama |
+| Surface | Watchlist behaviour |
 |---|---|
-| **Modern GUI** | Raylib + Raygui, çözünürlükten bağımsız ölçeklenen koyu "NOC" teması (siyah zemin + neon cyan) |
-| **İzleme Listesi (Scope)** | Keşiften sonra hangi cihazların izleneceğini belirler; paket izleme, IDS, alarm ve site karartma kapsamını birlikte yönetir (boş liste = IDS pasif) |
-| **Ağ Keşfi** | Raw ARP sweep, `/proc/net/arp` ve `ip neigh` birleştirme; üretici/hostname çözümü ve cihaz sınıflandırma |
-| **Canlı Trafik İzleme** | `libpcap` ile gerçek zamanlı yakalama, L2–L7 ayrıştırma, Wireshark tarzı PDU katmanları + hex görünümü, `.pcap` dışa aktarma |
-| **Display Filtre Motoru** | Wireshark sözdiziminin alt kümesi (`ip.addr == 10.0.0.5 && tcp.port == 443`, `dns`, `info contains GET`) |
-| **Ağ IDS** | ~20 kural: ARP spoofing/MITM, port tarama (hızlı + hız sınırlı/yavaş), SSH brute-force, flood, kötü amaçlı portlar, DNS tünel/DGA ve SQLi/XSS/JNDI/Meterpreter imzaları |
-| **Tehdit Haritası** | Akış tablosundan her cihaz için saldırgan/kurban skoru ve tehdit durumu |
-| **Ağdan Kesme (ARP Black-Hole)** | İki yönlü sahte ARP enjeksiyonu ile hedefin internet erişimini keser/geri verir (MITM değildir — yönlendirme yapmaz) |
-| **Site Karartma** | Cihaz + alan adı bazında trafiği karartır: DNS sinkhole + TCP RST (+ QUIC için ICMP `port unreachable`), üstüne iptables (`BEAT_SB`) deterministik DROP katmanı |
-| **QUIC SNI Çözümleme** | UDP/443 (HTTP/3) Initial paketinden TLS SNI çıkarır (OpenSSL varsa) |
-| **Stealth Port Tarayıcı** | Nmap bağımsız; TCP CONNECT/SYN/FIN/NULL/Xmas/ACK/Window/Maimon/UDP/Idle/FTP-bounce/SCTP/IP-proto; jitter, gecikme, decoy; TTL tabanlı OS tahmini ve CVE notları |
-| **Headless Mod** | GUI olmadan IDS çalıştırır; uyarıları stdout + JSONL dosyasına yazar (SIEM entegrasyonu / FP ölçümü) |
-| **IP Kamera Keşfi** | ARP + kamera-imzalı port taraması (554/8554/8555/37777/34567/8000/… ) + RTSP OPTIONS/DESCRIBE + HTTP web arayüzü imzası + ONVIF WS-Discovery + SSDP/UPnP + mDNS + MAC OUI; kanıt maskesi (port/RTSP/401/HTTP/ONVIF/OUI/üretici portu) ve 0-100 güven skoru. Kendi IP, gateway, broadcast, multicast ve link-local adresler otomatik dışlanır |
-| **Kamera Parmak İzi & Zafiyet** | Üretici device-info endpoint parmak izi (model/firmware/seril); Hikvision ISAPI auth-token, Dahua RPC2 login, Xiongmai backdoor ve anonim device-info sondaları; ONVIF device-service istemcisi (GetDeviceInformation / GetProfiles / GetStreamUri) WS-UsernameToken (PasswordDigest) + Basic + Digest fallback |
-| **Otonom Kamera Erişimi** | RTSP yol keşfi, kimliksiz açık akış denemesi, ~96 geniş varsayılan kimlik DB'si + harici wordlist, Basic/Digest doğrulama, elle kimlik girişi ve HTTP snapshot; tüm ağ işlemleri tek arka plan işçi thread'inde (arayüz bloke olmaz) |
-| **Uygulama-içi İzleme** | Görünmez `ffmpeg` alt-süreci ile RTSP/MJPEG çözüp raylib texture'a basar (harici oynatıcı/browser yok); çoklu akış grid (`VS_MAX_STREAMS=8`), anlık kare (snapshot), kayıt (yeniden kodlama yok), otomatik yeniden bağlanma, yazılım/VAAPI/NVDEC decode |
+| Live capture / IDS | `AĞI İZLE` refuses to start with an empty list. With an empty list the IDS processes nothing (`ids_scope_allows()` returns false). |
+| Per-device capture | The `İZLE` button on a device row starts a capture session for that device even if it is not in the list. |
+| Site blocking | The GUI mirrors the watchlist into the site-block scope. An empty scope means "all observed devices". |
+| ARP black-hole | Independent; triggered per device with `KES` / `AÇ`. |
+| Port scanner | Independent; target is selected manually. |
+| Camera line | Independent; it does not read the watchlist. |
+
+### 1.2 Enforcement position
+
+BEAT is not an inline gateway. To act on another device's traffic it must first be in path:
+
+- `İZLE` on a device starts two-way ARP spoofing and full-MITM partner poisoning, so traffic between that device and the rest of the LAN passes through the host.
+- `AĞI İZLE` starts gateway-level spoofing for the devices in the watchlist.
+
+Without that position, the reactive DNS/RST/ICMP engines cannot see the victim's packets. The iptables chain is also attached to `INPUT` and `OUTPUT`, so rules can always affect the local host's own traffic.
 
 ---
 
-## 3. Arayüz (GUI)
+## 2. Features
 
-Uygulama üç ana sekmeden oluşur:
-
-- **Kontrol Paneli** — `AĞDAKİ CİHAZLAR` listesi, cihaz detayı, **`İZLEME LİSTESİ`**,
-  `ENGELLENEN CİHAZLAR` paneli ve `TARAMA KAYITLARI`. Cihaz satırındaki
-  **KES/AÇ** düğmesi ARP black-hole motorunu tetikler; keşif sonrası listeye
-  cihaz eklemek için **TÜMÜNÜ EKLE** kullanılır. Sağ kolonda ayrıca
-  **`KAMERA LİSTESİ`** paneli bulunur: keşfedilen kameralar (güven skoru/
-  kanıt rozetleriyle) ve **KAMERA BUL** / **BOŞALT** düğmeleri.
-- **Alarm Merkezi** — `TEHDİT ALARMLARI` listesi (önem derecesine göre renkli:
-  KRİTİK/YÜKSEK/ORTA/DÜŞÜK), tehdit haritası ve izlemeyi başlat/durdur kontrolü.
-- **Araçlar** — dört alt sekme:
-  1. **Paket İzleme** — canlı paket listesi, display filtre kutusu, PDU/hex
-     detayı, `.pcap` kaydı.
-  2. **Site Karartma** — hangi IP hangi siteye gitti (gözlem listesi), tek
-     tıkla kurala çevirme, aktif kurallar, karartmayı aç/kapat.
-  3. **Port Tarayıcı** — hedef cihaz seç, tarama tipi/stealth ayarı, açık
-     port + servis + sürüm + CVE sonuçları.
-  4. **Kameralar** — kamera hattının ana yüzeyi (solda kamera listesi; sağda
-     seçili kameranın detay paneli). Eylemler: **İZLE** (canlı görüntü),
-     **ANLIK GÖRÜNTÜ**, **KAYIT**, **OTONOM ERİŞ** (varsayılan kimlik +
-     zafiyet yolları), **PARMAK İZİ + ONVIF**, **ZAFİYET SONDASI** ve elle
-     kullanıcı/parola girişi. Dashboard'daki `KAMERA LİSTESİ` ile **aynı**
-     listeyi paylaşır (tek doğruluk kaynağı `gui.c` içindeki kamera durumu).
+| Area | What is available |
+|---|---|
+| **Device discovery** | Raw ARP sweep combined with `/proc/net/arp` and `ip neigh`; hostname/vendor lookup; device classification (router, computer, phone, IoT); automatic background scan every 15 s |
+| **Watchlist** | `İZLEME LİSTESİ` panel; `TÜMÜNÜ EKLE`, per-device add/remove; drives IDS scope and mirrors into site blocking |
+| **Live capture** | `libpcap` capture with a limited `procfs` fallback when permissions are missing; L2–L7 dissection; DNS qname, TLS SNI, HTTP `Host` and QUIC SNI written to `app_domain` |
+| **Packet viewer** | Live packet list, Wireshark-style display filter, PDU layer tree, frame hex dump, own-ARP hiding, `.pcap` recording to `/tmp/beat_system.pcap` |
+| **Display filter** | Subset of Wireshark syntax, e.g. `ip.addr == 192.168.1.10 && tcp.port == 443`, `dns`, `info contains GET` |
+| **IDS** | 20 payload signatures plus stateful behavioural detectors: ARP spoof/MITM, fast and slow port scans, SSH brute force, floods, DNS tunnel/DGA, malware/exploit indicators. Alerts carry severity, score, confidence and evidence bits; duplicate alerts are suppressed |
+| **ARP black-hole** | Two-way forged ARP replies cut a device's path to the gateway (`KES`); correct replies restore it (`AÇ`). This is not a MITM and does not forward traffic |
+| **Site blocking** | Per `(device IP, domain)` rules with exact, subdomain, `*.domain`, glob and `*` forms; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `BEAT_SB` chain in `FORWARD`, `INPUT` and `OUTPUT` |
+| **Site observations** | `ZIYARETLER` ledger shows which device contacted which domain, hit count, last-seen time and whether an active rule matches |
+| **QUIC SNI** | OpenSSL-based SNI extraction from QUIC Initial packets (UDP/443), used by the dissector and by site rules |
+| **Port scanner** | Target from the discovered device list; `Top Portlar`, `1 - 1024`, `1 - 10000` and `Tam (65535)` ranges; TCP connect scans from the GUI; results show open/filtered, service, product/version, vulnerability count (expandable), TLS badge and RTT |
+| **Headless IDS** | GUI-less IDS with stdout output, JSONL export, duration limit and FP-suppression counters (SIEM / FP measurement) |
+| **Firmware analysis** | Offline image analysis: container/filesystem detection, extraction, SHA-256, `crypt(3)` hash checks, secret/unsafe-call/pre-auth scanning, findings with severity, CVSS, CWE and evidence |
+| **Camera discovery** | ARP/UDP knock plus camera-signature TCP ports, RTSP `OPTIONS`/`DESCRIBE`, HTTP signatures, ONVIF WS-Discovery, SSDP/UPnP, mDNS, MAC OUI and TLS certificate probing; evidence bitmask and 0–100 confidence score |
+| **Camera fingerprint / vulnerability probes** | Hikvision ISAPI, Dahua RPC2, Xiongmai backdoor and anonymous device-info probes; ONVIF `GetDeviceInformation` / `GetProfiles` / `GetStreamUri` with WS-UsernameToken, Basic and Digest fallback |
+| **Camera access** | RTSP path discovery, anonymous stream attempt, 96-entry default credential set, manual username/password; runs in a single background worker thread |
+| **In-app camera view** | Hidden `ffmpeg` subprocess decoded into a raylib texture; up to 8 streams, automatic reconnect, snapshot to `snapshots/cam_<ip>.png`; no external player or browser |
 
 ---
 
-## 4. Bağımlılıkların Kurulumu (Kali Linux)
+## 3. Requirements
 
-Derleme; `raylib`, `glfw3`, `libpcap`, OpenGL, `libcrypt` (`crypt.h`) ve
-pthread ister. OpenSSL önerilir ama yoksa yapılandırma durmaz. `ffmpeg`,
-`iptables` ve `ip` yalnız çalışma zamanındadır.
+### 3.1 Build-time
+
+| Component | Detected by | Kali/Debian package | Required | Used for |
+|---|---|---|---|---|
+| C11 compiler | CMake | `build-essential` | Yes | GCC/Clang |
+| CMake ≥ 3.16 | — | `cmake` | Yes | Build system |
+| pkg-config | CMake | `pkg-config` | Yes | `raylib`, `glfw3`, `libpcap` discovery |
+| raylib | `pkg-config raylib` | `libraylib-dev` | Yes | Window, input, textures |
+| GLFW | `pkg-config glfw3` | `libglfw3-dev` | Yes | raylib window backend |
+| libpcap | `pkg-config libpcap` | `libpcap-dev` | Yes | Live capture |
+| OpenSSL | `find_package(OpenSSL)` | `libssl-dev` | **Yes** | QUIC SNI, camera TLS, SHA/MD5 in `sentinel_net` |
+| libcrypt / libxcrypt | `crypt.h` + `libcrypt` | `libcrypt-dev` | **Yes** | `crypt(3)` in firmware analysis |
+| OpenGL | `find_package(OpenGL)` | `libgl1-mesa-dev` | Yes | raylib renderer |
+| X11 headers | `find_package(X11)` | `libx11-dev` `libxrandr-dev` `libxinerama-dev` `libxcursor-dev` `libxi-dev` `libxext-dev` | No at configure time | Static raylib/GLFW linking |
+| pthread, libm, libdl | CMake / linker | `build-essential` | Yes | Threads, math, dynamic loading |
+
+Notes:
+
+- **OpenSSL is mandatory.** `sentinel_net.c` uses OpenSSL EVP for MD5/SHA1, so CMake aborts with a fatal error if `libssl-dev` is missing.
+- **libcrypt is mandatory.** Current glibc no longer provides `crypt()`; the firmware path needs `crypt.h` and `libcrypt`.
+- `libraylib-dev` in current Kali provides raylib 6.2.0 (`libraylib-dev 6.2+ds-1`). This tree is verified against that version. Older raylib/raygui combinations are not verified.
+
+### 3.2 Run-time
+
+| Tool | Package | Needed for | Missing behaviour |
+|---|---|---|---|
+| `ffmpeg` | `ffmpeg` | Camera live view, snapshot | Discovery/access still work; `İZLE` reports that ffmpeg is unavailable |
+| `iptables` | `iptables` | `BEAT_SB` kernel DROP layer | DNS/RST/ICMP injection still works; kernel layer is disabled |
+| `ip` | `iproute2` | Default route and neighbour table | Interface/gateway autodetection may be incomplete |
+| `xhost` | `x11-xserver-utils` | Giving root access to the X11 display | Only needed when launching the GUI with `sudo` |
+| `binwalk`, `unsquashfs`, `debugfs` | `binwalk`, `squashfs-tools`, `e2fsprogs` | Firmware extraction layers | That layer is skipped and reported as such |
+
+`tar`, `gzip` and `cpio` are used directly by the firmware path and are normally present in the base system.
+
+### 3.3 Verified build environment
+
+The commands in this README were verified with a clean out-of-tree build on:
+
+| Item | Version |
+|---|---|
+| Distribution | Kali GNU/Linux Rolling |
+| Kernel | `7.2.15+kali-amd64` |
+| Compiler | GCC 16.2.0 |
+| CMake | 4.3.4 |
+| pkg-config | 2.5.1 |
+| raylib | 6.2.0 (`libraylib-dev 6.2+ds-1`) |
+| GLFW | 3.5.1 |
+| libpcap | 1.11.0 |
+| OpenSSL | 3.6.5 |
+| libcrypt | 1:4.5.2 |
+
+Other versions may work, but they are not verified by this document.
+
+---
+
+## 4. Installation (Kali/Debian)
+
+### 4.1 Install build dependencies
 
 ```bash
-# 1. Paket listesini güncelle
-sudo apt update && sudo apt upgrade -y
+sudo apt update
 
-# 2. Derleme araçları
-#    build-essential: gcc, libc6-dev, pthread, libm
+# Toolchain and pkg-config
 sudo apt install -y build-essential cmake pkg-config git
 
-# 3. Paket yakalama
-sudo apt install -y libpcap-dev
+# Capture, TLS and crypt
+sudo apt install -y libpcap-dev libssl-dev libcrypt-dev
 
-# 4. Raylib pencere ve grafik yığını
-#    libglfw3-dev: raylib.pc Requires.private glfw3.
-#    Paylaşılan libraylib çalışma anında libglfw3'e bağlıdır; statik
-#    raylib ve kaynaktan derleme ise glfw3.pc + başlıkları ister.
-#    libgl / X11 başlıkları CMake find_package(OpenGL/X11) ve raylib
-#    kaynağı içindir.
-sudo apt install -y libgl1-mesa-dev libgles2-mesa-dev \
+# raylib + GLFW + OpenGL + X11 development headers
+sudo apt install -y libraylib-dev libglfw3-dev \
+    libgl1-mesa-dev libgles2-mesa-dev \
     libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
-    libxi-dev libxext-dev \
-    libglfw3-dev \
-    libraylib-dev
-
-# 5. libcrypt (libxcrypt) — zorunlu
-#    sentinel_fw.c crypt(3) + crypt.h kullanır (firmware /etc/passwd
-#    DES/MD5/SHA hash doğrulaması). Güncel glibc crypt() sağlamaz;
-#    paket yoksa bağlama aşaması kırılır.
-sudo apt install -y libcrypt-dev
-
-# 6. (Önerilen) QUIC SNI çözümleme + kamera TLS sondası
-sudo apt install -y libssl-dev
-
-# 7. Çalışma zamanı araçları (derlemeyi engellemez)
-#    ffmpeg   — RTSP/MJPEG canlı izleme, snapshot, kayıt, erişim sondası
-#    iptables — site karartmanın BEAT_SB DROP zinciri
-#    iproute2 — `ip route` / `ip neigh` (keşif ve varsayılan arayüz)
-sudo apt install -y ffmpeg iptables iproute2
+    libxi-dev libxext-dev
 ```
 
-**İsteğe bağlı — çevrimdışı firmware açma** (`./build/beat_system --sentinel-fw <imaj>`).
-Araç yoksa ilgili katman raporda atlanır; derleme etkilenmez:
+`libraylib-dev` pulls the matching runtime package (`libraylib620` on current Kali).
+
+### 4.2 Verify the dependencies
+
+```bash
+cmake --version
+gcc --version
+pkg-config --version
+
+pkg-config --modversion raylib
+pkg-config --modversion glfw3
+pkg-config --modversion libpcap
+pkg-config --modversion openssl
+
+test -f /usr/include/crypt.h && echo "crypt.h: OK"
+```
+
+Expected on the verified host: raylib 6.2.0, GLFW 3.5.1, libpcap 1.11.0, OpenSSL 3.6.5.
+
+### 4.3 If raylib is not packaged
+
+If `pkg-config --modversion raylib` fails, build raylib from source. The GLFW, OpenGL and X11 packages from step 4.1 are also inputs to this build.
+
+```bash
+git clone --depth 1 https://github.com/raysan5/raylib.git /tmp/raylib-src
+cmake -S /tmp/raylib-src -B /tmp/raylib-src/build \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build /tmp/raylib-src/build -j"$(nproc)"
+sudo cmake --install /tmp/raylib-src/build
+sudo ldconfig
+
+pkg-config --modversion raylib
+```
+
+If `pkg-config` still cannot see the installation:
+
+```bash
+export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH"
+```
+
+For a system-wide runtime path, make sure `/usr/local/lib` is in the linker cache (usually handled by `ldconfig`), or add it to `/etc/ld.so.conf.d/` and run `sudo ldconfig` again.
+
+For reproducible builds, pin a raylib release tag instead of cloning the default branch.
+
+### 4.4 Install run-time tools
+
+```bash
+sudo apt install -y ffmpeg iptables iproute2
+
+# Only needed to launch the GUI with sudo on X11
+sudo apt install -y x11-xserver-utils
+```
+
+### 4.5 Optional firmware tools
 
 ```bash
 sudo apt install -y binwalk squashfs-tools e2fsprogs
-# binwalk, unsquashfs (squashfs-tools), debugfs (e2fsprogs)
-# tar, gzip ve cpio zaten temel sistemde bulunur
 ```
 
-**Raylib depoda yoksa** kaynak koddan derleyin. Yukarıdaki GLFW, OpenGL ve X11
-paketleri bu derlemenin de girdisidir:
-
-```bash
-git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git /tmp/raylib-src
-cd /tmp/raylib-src
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
-make -j$(nproc)
-sudo make install
-sudo ldconfig
-cd ~
-```
-
-Kurulumu doğrulayın:
-
-```bash
-pkg-config --modversion raylib    # örn. 6.2.0
-pkg-config --modversion glfw3     # örn. 3.5.1
-pkg-config --modversion libpcap   # örn. 1.11.0
-pkg-config --modversion openssl   # opsiyonel
-test -f /usr/include/crypt.h && echo "crypt.h: var"
-ffmpeg -version                   # kamera izleme (çalışma zamanı)
-iptables --version                # site karartma DROP katmanı
-ip -V                             # iproute2
-```
-
-> CMake `raylib`, `glfw3` ve `libpcap` için `pkg-config` kullanır; `libcrypt`
-> için `crypt.h` ve `libcrypt` arar. Bu dördü yoksa yapılandırma durur.
-> OpenSSL bulunamazsa `quic_sni.c` yine derlenir ama `HAVE_OPENSSL` tanımsız
-> kalır: QUIC SNI ve kamera HTTPS sondası kapanır, Basic/Digest/ONVIF çalışmaya
-> devam eder. **ffmpeg, iptables ve ip derleme için gerekmez**; eksiklikleri
-> CMake yalnızca durum satırı olarak yazar, ilgili özellik çalışma anında
-> sınırlı kalır.
+These are not needed to build or to run the GUI/IDS. `--sentinel-fw` reports skipped layers when a tool is missing.
 
 ---
 
-## 5. Derleme
+## 5. Build
 
-Proje kökünde:
+### 5.1 Configure and compile
+
+From the project root:
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
+cmake --build build -j"$(nproc)"
 ```
 
-Çıktı: **`build/beat_system`**
+`CMAKE_BUILD_TYPE` defaults to `Release` if omitted. The project uses C11 and `_GNU_SOURCE`.
 
-Derleme sırasında konsol, bulunan kütüphaneleri ve çalışma zamanı
-araçlarını bildirir:
+Ninja is optional:
 
+```bash
+sudo apt install -y ninja-build
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
 ```
+
+### 5.2 Expected configure output
+
+On the verified host, configure prints (abridged):
+
+```text
+-- Checking for module 'raylib'
+--   Found raylib, version 6.2.0
+-- Checking for module 'glfw3'
+--   Found glfw3, version 3.5.1
 -- GLFW bulundu: 3.5.1 (raylib pencere arka ucu)
--- OpenSSL bulundu: QUIC SNI cozumleme + kamera TLS sondasi aktif
+-- Checking for module 'libpcap'
+--   Found libpcap, version 1.11.0
+-- Found OpenSSL: /usr/lib/x86_64-linux-gnu/libcrypto.so (found version "3.6.5")
 -- libcrypt bulundu: /usr/lib/x86_64-linux-gnu/libcrypt.so
+-- Found OpenGL: /usr/lib/x86_64-linux-gnu/libOpenGL.so
+-- Found X11: /usr/include
 -- ffmpeg bulundu: /usr/bin/ffmpeg (canli izleme / kayit / snapshot)
 -- iptables bulundu: /usr/sbin/iptables (site karartma BEAT_SB zinciri)
 -- ip bulundu: /usr/sbin/ip (ip route / ip neigh)
@@ -302,271 +285,377 @@ araçlarını bildirir:
 -- Derleyici: /usr/bin/cc
 ```
 
+The build messages are Turkish because they come from the project's `CMakeLists.txt`.
+
+The binary is written to:
+
+```text
+build/beat_system
+```
+
+### 5.3 Verify the build
+
+```bash
+test -x build/beat_system && echo "binary: OK"
+file build/beat_system
+ldd build/beat_system | grep -E 'raylib|glfw|pcap|ssl|crypto|crypt'
+./build/beat_system --headless --help
+```
+
+The last command prints the headless/firmware usage and exits successfully. Note that `--help` is only handled in headless mode; `./build/beat_system --help` without `--headless` starts the GUI.
+
+### 5.4 Clean and out-of-tree rebuild
+
+A reproducible check that does not touch the existing `build/` directory:
+
+```bash
+rm -rf /tmp/beat-build
+cmake -S . -B /tmp/beat-build -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/beat-build -j"$(nproc)"
+file /tmp/beat-build/beat_system
+```
+
+To rebuild in place:
+
+```bash
+rm -rf build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+```
+
+### 5.5 Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Could NOT find PkgConfig` | `pkg-config` missing | `sudo apt install pkg-config` |
+| `None of the required 'raylib' found` | raylib dev package missing | `sudo apt install libraylib-dev`, or build from source (4.3) |
+| `Package 'glfw3', required by 'virtual:world', not found` | GLFW dev package missing | `sudo apt install libglfw3-dev` |
+| `Package 'libpcap', required by 'virtual:world', not found` | libpcap dev package missing | `sudo apt install libpcap-dev` |
+| `OpenSSL bulunamadi (libssl-dev)` | OpenSSL is mandatory here | `sudo apt install libssl-dev` |
+| `libcrypt bulunamadi (crypt.h + ...)` | libxcrypt headers/library missing | `sudo apt install libcrypt-dev` |
+| `Could NOT find OpenGL` | GL headers missing | `sudo apt install libgl1-mesa-dev` |
+| `X11 basliklari yok: paylasilan raylib/glfw ile derleme surer` | X11 headers absent; not fatal for shared raylib | Install the X11 dev packages if you use static raylib/GLFW |
+| `undefined reference to 'crypt'` | libcrypt not linked / stale cache | Install `libcrypt-dev`, then `rm -rf build` and reconfigure |
+| `error while loading shared libraries: libraylib.so...` | Source-installed raylib not in loader cache | `sudo ldconfig`; check `/usr/local/lib` |
+| `Failed to initialize GLFW` / `cannot open display` | No `DISPLAY`, or `sudo` lost X11 authorization | Run from a graphical session; use `xhost +local:root` before `sudo -E` |
+| `XDG_RUNTIME_DIR is invalid or not set` | GLFW warning under some sessions | Usually harmless; the window still opens |
+| `FONT: Roboto-Regular.ttf bulunamadi` | `assets/` not next to the binary or project root | Keep `assets/fonts/` with the deployment, or run from the project root |
+| No devices / no packets | Wrong interface, missing privileges, or empty watchlist | Run as root; check the default-route interface; add devices with `TÜMÜNÜ EKLE` |
+| Camera `İZLE` refuses to start | No access result yet, or ffmpeg missing | Run `OTONOM ERİŞ` or enter credentials first; install `ffmpeg` |
+
+### 5.6 Build notes
+
+- The project is built with `-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers`. On GCC 16.2.0 the build emits 122 warnings (mostly `-Wstringop-truncation` and unused static functions) and still succeeds. The build is not `-Werror`.
+- There is no automated test suite (`ctest`) in the tree. The verification steps in 5.3 and 6.4 are the intended build/runtime checks.
+- `build/` and `sentinel_fw/` are git-ignored.
+
 ---
 
-## 6. Çalıştırma
+## 6. Running
 
-### 6.1 Normal (GUI) mod
+### 6.1 GUI
 
 ```bash
 ./build/beat_system
 ```
 
-Raylib penceresi açılır ve otonom ağ taraması başlar. Root değilseniz uygulama
-yine açılır ancak pcap yakalama, raw tarama ve müdahale motorları sınırlı
-çalışır (yakalama `procfs` fallback'e düşer: yalnızca yerel soketler görünür).
+Device discovery starts automatically (background scan every 15 seconds). The font is resolved relative to the executable directory and the project root, so running from `build/` works.
 
-> **İlk adım:** Keşif bittikten sonra Kontrol Paneli'nde listede görünen
-> cihazları **TÜMÜNÜ EKLE** ile İzleme Listesi'ne alın; ardından **Ağı İzle**'yi başlatın. Boş izleme listesiyle IDS pasif kalır.
+### 6.2 Root vs. non-root
 
-### 6.2 Root modu — tam özellik seti (önerilen)
+The full feature set needs root:
 
-Paket yakalama, raw port taramaları (SYN/FIN/Xmas...), ARP black-hole,
-site karartma ve iptables katmanı **root yetkisi gerektirir**. `sudo` ile
-GUI açmak için önce X11 display izni verin:
+| Capability | Needs root | Reason |
+|---|---|---|
+| Live capture | Yes (unless `CAP_NET_RAW` is granted) | `AF_PACKET` / libpcap |
+| ARP black-hole | Yes | Raw ARP frame injection |
+| Site blocking | Yes | Raw injection + `iptables` |
+| Camera discovery | No | TCP/RTSP/HTTP/ONVIF/SSDP/mDNS; ARP phase uses a UDP knock and the neighbour table |
+| Port scanner (GUI) | No | TCP connect |
+| Camera live view | No | `ffmpeg` subprocess |
 
-```bash
-xhost +local:root            # X11 display izni
-sudo ./build/beat_system     # tam özellik setiyle çalıştır
-xhost -local:root            # iş bitince izni geri al
-```
-
-> Kamera keşfi raw ARP süpürmesi de kullanır; root ile daha eksiksiz sonuç
-> verir. Root olmadan da TCP port/RTSP/HTTP/ONVIF/SSDP/mDNS tabanlı keşif
-> çalışır.
-
-### 6.3 Headless mod (GUI'siz IDS)
-
-GUI açmadan, gerçek trafiği IDS motoruna besleyip uyarı üretmek için:
+Run with root and X11 access:
 
 ```bash
-sudo ./build/beat_system --headless [SEÇENEKLER]
+xhost +local:root
+sudo -E ./build/beat_system
+xhost -local:root
 ```
 
-> **Dikkat (scope):** Headless modda `--scope` / `--scope-cidr` verilmezse
-> İzleme Listesi boş kalır, IDS tamamen pasif olur ve hiçbir uyarı üretilmez.
-> IDS'ten çıktı almak istiyorsanız bu seçeneklerden birini mutlaka verin.
+Without root the application still opens: capture falls back to `procfs` (local socket events only) and raw-socket enforcement is disabled. The UI reports this state (for example `ARP motoru kapalı (root/cap_net_raw gerekli)`).
 
-| Seçenek | Açıklama |
+### 6.3 First run
+
+1. Wait for `AĞDAKİ CİHAZLAR` to populate.
+2. Click `TÜMÜNÜ EKLE` (or add devices one by one with `İzleme Listesine Ekle`).
+3. Start `AĞI İZLE` from the header. With an empty watchlist the app refuses and shows `İzleme listesi boş: önce cihaz ekleyin (TÜMÜNÜ EKLE)`.
+4. To capture and MITM a single device, select it and click `İZLE` on its row.
+5. Use `KES` / `AÇ` for the ARP black-hole.
+
+### 6.4 Headless IDS
+
+```bash
+sudo ./build/beat_system --headless [OPTIONS]
+```
+
+`--help` / `-h` is handled here, not in GUI mode.
+
+| Option | Description |
 |---|---|
-| `--iface <ad>` | Yakalama arayüzü (varsayılan: otomatik) |
-| `--scope <ip,ip,...>` | İzleme listesi (virgülle ayrılmış IP'ler) |
-| `--scope-cidr <CIDR>` | İzleme listesini CIDR'den üret (örn. `192.168.1.0/24`) |
-| `--local-ip <ip>` | Bu makinenin IP'si (self-traffic filtresi) |
-| `--local-mac <mac>` | Bu makinenin MAC'i (ARP spoof tespiti için) |
-| `--gateway-ip <ip>` | Ağ geçidi IP (varsayılan: otomatik) |
-| `--gateway-mac <mac>` | Ağ geçidi MAC (varsayılan: otomatik) |
-| `--duration <sn>` | Çalışma süresi (0 = sonsuz, Ctrl+C ile dur) |
-| `--out <dosya>` | Uyarıları JSONL olarak bu dosyaya da yaz |
-| `--quiet` | Uyarı başlıklarını yazma (yalnızca sayaç) |
-| `--help` / `-h` | Kullanım bilgisi |
+| `--iface <name>` | Capture interface (default: auto) |
+| `--scope <ip,ip,...>` | Watchlist as a comma-separated IP list |
+| `--scope-cidr <CIDR>` | Build the watchlist from a CIDR (e.g. `192.168.1.0/24`) |
+| `--local-ip <ip>` | This host's IP (self-traffic filter) |
+| `--local-mac <mac>` | This host's MAC (ARP spoof detection) |
+| `--gateway-ip <ip>` | Gateway IP (default: auto) |
+| `--gateway-mac <mac>` | Gateway MAC (default: auto) |
+| `--duration <sec>` | Run time (`0` = until Ctrl+C) |
+| `--out <file>` | Also write alerts as JSONL |
+| `--quiet` | Suppress alert lines on stdout; keep counters |
 
-Örnek — 24 saatlik segmenti 60 sn izle ve alarmları JSONL'e dök:
+Example:
 
 ```bash
 sudo ./build/beat_system --headless \
     --iface eth0 \
     --scope-cidr 192.168.1.0/24 \
     --duration 60 \
-    --out alerts.jsonl
+    --out alarms.jsonl
 ```
 
-Çıkışta özet basılır: işlenen paket, toplam uyarı, bastırılan yanlış-pozitif,
-aktif izleyici sayısı.
+Scope is mandatory for useful output. With no `--scope` / `--scope-cidr`, the run prints `Izleme kapsami: 0 IP`, processes no packets and produces zero alerts.
 
-### 6.4 Çevrimdışı firmware (`--sentinel-fw`)
+At exit the summary reports:
 
-GUI açmadan bir firmware imajını açar, hash doğrular (`crypt(3)`) ve bulguları
-yazar. Ağ keşfi veya root gerekmez. Squashfs / ext katmanları için isteğe
-bağlı `unsquashfs`, `debugfs` ve `binwalk` kullanılır; yoksa o katman atlanır.
+```text
+[HEADLESS] islenen paket : <n>
+[HEADLESS] toplam uyari : <n>
+[HEADLESS] bastirilan FP: <n>
+[HEADLESS] aktif tracker: <n>
+[HEADLESS] gorulen benzersiz uyari: <n>
+```
+
+JSONL field layout (illustrative values, not a captured alert):
+
+```json
+{"ts":"YYYY-MM-DD HH:MM:SS","sig":"...","src":"192.168.1.50","dst":"192.168.1.1","dport":0,"score":0.00,"sev":"...","conf":0,"ev":0,"desc":"..."}
+```
+
+| Field | Meaning |
+|---|---|
+| `ts` | Alert timestamp |
+| `sig` | Signature/rule name |
+| `src`, `dst` | Source and destination IP |
+| `dport` | Destination port |
+| `score` | Numeric risk score |
+| `sev` | Severity label |
+| `conf` | Confidence (0–100) |
+| `ev` | Evidence bitmask |
+| `desc` | Human-readable description |
+
+### 6.5 Offline firmware analysis
 
 ```bash
-./build/beat_system --sentinel-fw /path/to/firmware.dav
+./build/beat_system --sentinel-fw /path/to/firmware.bin
 ```
+
+No root and no network access are required. The command prints a summary and any findings, and extracts into `sentinel_fw/<first 16 hex characters of the SHA-256>/` relative to the current directory (git-ignored).
+
+Summary fields:
+
+| Field | Meaning |
+|---|---|
+| `imaj`, `sha256` | Image path and digest |
+| `kapsayici` | Detected container (or `bilinmiyor`) |
+| `dosya sist.` | Detected filesystem |
+| `sifreli` | High-entropy / encrypted indication |
+| `dosya/ikili` | File and binary counts |
+| `sir` | Secret findings |
+| `riskli cagri` | Unsafe-call findings |
+| `pre-auth` | Pre-authentication candidate count |
+| `cikarim` | Extraction directory |
+
+Each finding prints severity, CVSS, status, title, detail, class, CWE and evidence. Missing `binwalk` / `unsquashfs` / `debugfs` only skips the corresponding layer.
 
 ---
 
-## 7. Kamera Modülü (Keşif → Erişim → İzleme)
+## 7. GUI tour
 
-Kamera hattı dört motordan oluşur ve tamamı arayüzden sürülür. Hiçbiri İzleme
-Listesi'ne bağlı değildir.
+The application has six top-level tabs.
 
-### 7.1 Keşif — `camera_discovery`
+### 7.1 Kontrol Paneli
 
-Kamerayı tek bir sinyalle değil, **çoklu kanıt** ile doğrular; her kamera için
-kanıt bit maskesi ve 0-100 güven skoru üretir (`CAM_EV_PORT`, `CAM_EV_RTSP`,
-`CAM_EV_RTSP_AUTH`, `CAM_EV_HTTP`, `CAM_EV_ONVIF`, `CAM_EV_OUI`, `CAM_EV_VPORT`).
+- `AĞDAKİ CİHAZLAR`: discovered devices, gateway and local host.
+- Per-device actions: `KES` / `AÇ` (ARP black-hole), `İZLE` (capture + MITM), `İzleme Listesine Ekle`.
+- `CİHAZ DETAYI`: IP, MAC, hostname, vendor and `GÜVENLİK BAYRAKLARI`.
+- `İZLEME LİSTESİ`: the IDS/capture scope; `TÜMÜNÜ EKLE`, remove, `BOŞALT`.
+- `ENGELLENEN CİHAZLAR`: devices currently cut off by the ARP engine.
+- `TARAMA KAYITLARI`: discovery log.
 
-| Yöntem | Detay |
+### 7.2 Alarm Merkezi
+
+- Counters for rules, packets, flows and total alerts.
+- Severity filters: `TÜMÜ`, `KRİTİK`, `YÜKSEK`, `ORTA`, `DÜŞÜK`; `TEMİZLE`.
+- `TEHDİT ALARMLARI` list with score, rule and flow identifiers.
+- When the IDS is idle, the panel shows `IDS pasif — 'Ağı İzle' ile ağ trafiğini analiz edin.`
+
+### 7.3 Paket İzleme
+
+- Live packet list, target selection, `AĞI İZLE` / `DURDUR`.
+- ARP spoof state (`ARP SPOOF: AKTIF` / `KAPALI`) and the number of poisoned gateway peers.
+- `Filtre:` display-filter box with validation feedback.
+- PDU layer tree and `Frame Hex Dump`.
+- `Kendi ARP trafiğini gizle`.
+- `PCAP Kaydet` writes to `/tmp/beat_system.pcap`.
+
+### 7.4 Port Tarayıcı
+
+- Pick a discovered device as the target.
+- Ranges: `Top Portlar`, `1 - 1024`, `1 - 10000`, `Tam (65535)`.
+- `Tarama Başlat`.
+- Result columns: `Port`, `Durum`, `Servis`, `Ürün/Versiyon`, `Vuln`, `SSL`, `RTT`. Clicking a row with a vulnerability count expands the notes.
+
+The GUI launches TCP connect scans. The scanner core contains additional raw scan modes, but they are not exposed by the current interface (see [Limits](#10-limits-and-operational-notes)).
+
+### 7.5 Site Karartma
+
+- Two views: `KARARTMA` (rules) and `ZIYARETLER` (`ZIYARET EDILEN SITELER`).
+- `Mod:` `DNS`, `RST` or `Ikisi`; `Sinkhole:` address field; global `ACIK` toggle.
+- Rules are per device IP and domain, including `*`, `*.example.com` and glob forms.
+- `ENGELI AC` removes a rule and its kernel drops.
+- Observation rows show hit count, last-seen time and a blocked flag.
+
+### 7.6 SENTINEL
+
+Two sub-tabs: `Kameralar` and `İzleme`.
+
+- `Kameralar`: left list, right detail panel. `KAMERA BUL`, `BOŞALT`.
+- Detail actions: `OTONOM ERİŞ`, `ZAFİYET SONDASI`, `PARMAK İZİ+ONVIF`, `ELLE DENE`, `LİSTEDEN ÇIKAR`.
+- Evidence/confidence is shown per camera (e.g. `güven: 72%`).
+- `İzleme`: camera cards with `İZLE` / `DURDUR` and `ANLIK GÖRÜNTÜ`.
+- `İZLE` requires an existing access result (`found_url`); run autonomous or manual access first. Up to 8 streams can be open. Snapshots are written to `snapshots/cam_<ip>.png`.
+
+---
+
+## 8. Camera workflow (SENTINEL tab)
+
+### 8.1 Discovery
+
+| Method | Detail |
 |---|---|
-| Kamera-imzalı port taraması | `554, 8554, 8555, 80, 8080, 81, 88, 8000, 8081, 37777, 34567, 8899, 9000, 443, 1024, 5000` gibi geniş set; üretici portları (37777/34567/8899/8000) ayrıca işaretlenir |
-| RTSP sondası | `OPTIONS` / `DESCRIBE`; `Server` başlığı ve `401 realm` çıkarımı |
-| HTTP web arayüzü | `Server` başlığı + kamera imza kelimeleri |
+| Camera-signature TCP ports | 554, 8554, 8555, 80, 8080, 81, 88, 8000, 8081, 37777, 34567, 8899, 9000, 443, 1024, 5000 |
+| RTSP probe | `OPTIONS` / `DESCRIBE`; `Server` header and `401 realm` |
+| HTTP interface | `Server` header and camera signature words |
 | ONVIF WS-Discovery | UDP `239.255.255.250:3702` multicast `Probe` |
 | SSDP/UPnP | UDP `239.255.255.250:1900` `ssdp:all` M-SEARCH |
 | mDNS/Bonjour | UDP `224.0.0.251:5353` |
-| MAC OUI | Bilinen kamera üreticisi veritabanı |
-| DNS yanıt toplama | Ek host keşfi (self/gateway hariç) |
+| MAC OUI | Known camera vendor database |
+| DNS answers | Additional host discovery (self/gateway excluded) |
+| TLS certificate | Vendor traces on 443/8443 |
 
-**Kendi ağın dışlanır:** keşif başlamadan `gather_self_info()`, makinenin tüm
-yerel IP'lerini, gateway'i, ağ/broadcast adresini toplar. `is_excluded_host()`
-şu adresleri **hiçbir** host-koleksiyon noktasında (ARP taraması, SSDP/mDNS,
-DNS yanıtları, port sondası) listeye almaz:
+Evidence bits: `CAM_EV_PORT`, `CAM_EV_RTSP`, `CAM_EV_RTSP_AUTH`, `CAM_EV_HTTP`, `CAM_EV_ONVIF`, `CAM_EV_OUI`, `CAM_EV_VPORT`, `CAM_EV_TLS`; confidence is 0–100.
 
-- Makinenin kendi IP'leri (`is_self_ip`)
-- Ağ geçidi (gateway) IP'si
-- Ağ adresi (`.0`) ve broadcast (`.255`)
-- Multicast ve link-local (169.254.x.x) adresler
+Self IPs, gateway, network/broadcast, multicast and link-local addresses are excluded from every host-collection point. Limits: `CAM_MAX_HOSTS=1024`, `CAM_MAX_WORKERS=32`. Scans run asynchronously and can be cancelled with `İPTAL`.
 
-Böylece "kameralar" listesinde **kendi local makinen ve gateway** görünmez;
-onlar yalnızca bağlam bilgisi olarak kullanılır. Tarama aşamaları ilerlemeyi
-(`progress`, `phase`, `scanned/total/responded hosts`) canlı raporlar; tek
-tarama üst sınırı `CAM_MAX_HOSTS=1024`, işçi sayısı `CAM_MAX_WORKERS=32`.
+### 8.2 Fingerprint and vulnerability probes
 
-Arayüzden **KAMERA BUL** ile başlatılır; tarama arka planda (`start_async`)
-çalışır ve iptal edilebilir.
+- Vendor device-info endpoints (model / firmware / serial).
+- Hikvision ISAPI auth-token and user-list leaks.
+- Dahua RPC2 login bypass attempt.
+- Xiongmai default backdoor account and anonymous device-info.
+- ONVIF `GetDeviceInformation`, `GetProfiles`, `GetStreamUri`; identity via WS-UsernameToken (PasswordDigest), HTTP Basic, HTTP Digest, and unauthenticated.
 
-### 7.2 Parmak izi & zafiyet sondaları — `camera_vuln`
+Results are stored as `CAM_VULN_*` flags and shown as `BULUNAN ZAFİYETLER` in the detail panel.
 
-| Yetenek | Açıklama |
-|---|---|
-| HTTP parmak izi | Üreticiye özel device-info endpoint'lerinden model / firmware / seril numarası |
-| Hikvision | ISAPI `auth-token` bilgi sızıntısı + kullanıcı listesi sızıntısı |
-| Dahua | RPC2 kimlik atlatma denemesi |
-| Xiongmai | Varsayılan arka kapı hesabı + anonim device-info |
-| ONVIF istemcisi | `GetDeviceInformation` / `GetProfiles` / `GetStreamUri`; kimlik `WS-UsernameToken` (PasswordDigest, HMAC-SHA1) + HTTP Basic + HTTP Digest fallback; kimliksiz de denenir |
-| Kimlik veritabanı | Geniş varsayılan tablo + `kullanici:parola` biçiminde harici wordlist yükleyici |
+### 8.3 Access
 
-Sonda sonuçları `CAM_VULN_*` bayrakları olarak kaydedilir ve arayüzde gösterilir.
+1. RTSP path discovery.
+2. Anonymous stream attempt.
+3. Up to 96 default credential candidates.
+4. Manual username/password via `ELLE DENE`.
 
-### 7.3 Otonom erişim — `camera_access`
+All network work runs in one background worker thread; the GUI stays responsive. On success the working stream URL (`found_url`) is stored on the camera entry.
 
-1. RTSP yol keşfi (sık kullanılan akış yolları, hızlı `DESCRIBE`).
-2. Kimliksiz açık akış denemesi.
-3. Varsayılan kimlik listesi (~96 aday; `admin/admin`, `admin/12345`, …).
-4. Elle girilen kullanıcı/parola.
+### 8.4 Live view and snapshot
 
-Başarıda kameranın çalışan akış URL'si (gerekirse `user:pass` gömülü)
-`found_url`'e yazılır; arayüz bunu `video_stream` ile açıp grid'de gösterir.
-Tüm ağ işlemleri **tek arka plan işçi thread'inde** yürür — GUI bloke olmaz.
-
-### 7.4 Uygulama-içi izleme — `video_stream`
-
-Kameralar **harici bir oynatıcıda/browser'da değil, doğrudan BEAT penceresi
-içinde** çizilir (meterpreter tarzı tek pencere).
-
-- Her akış için görünmez bir `ffmpeg` alt-süreci + okuyucu thread.
-- Texture oluşturma/güncelleme yalnızca ana (render) thread'de.
-- Düşük gecikme: `nobuffer/low_delay`, sabit decode çözünürlüğü, fps sınırı.
-- Çoklu akış (8 slota kadar), anlık kare (snapshot), kayıt (`-c copy`, yeniden
-  kodlama yok, isteğe bağlı segmentlere bölme), kopunca **otomatik yeniden
-  bağlanma**.
-- Decode: yazılım / VAAPI (Intel-AMD) / NVDEC (NVIDIA).
+- Hidden `ffmpeg` subprocess per stream, decoded into a raylib texture on the render thread.
+- Low-latency flags, fixed decode size, fps limit.
+- Up to 8 streams (`VS_MAX_STREAMS=8`), automatic reconnect.
+- `ANLIK GÖRÜNTÜ` tries the live stream first, then the HTTP snapshot endpoint; output `snapshots/cam_<ip>.png`.
+- Decode mode used by the GUI is software decode (`VS_DECODE_SOFT`).
 
 ---
 
-## 8. Neden root gerekiyor?
+## 9. Project layout
 
-| Yetenek | Gerekçe |
-|---|---|
-| Canlı paket yakalama | `AF_PACKET` / `libpcap` ham soket erişimi |
-| Raw port taramaları | SYN/FIN/NULL/Xmas/ACK gibi yarı-açık taramalar ham TCP üretir |
-| ARP black-hole | Ham ARP çerçevesi enjeksiyonu |
-| Site karartma | Ham enjeksiyon + `iptables` (`BEAT_SB` zinciri) yönetimi (`iptables` paketi) |
-| QUIC ICMP fallback | Ham `AF_INET` soketi ile ICMP üretimi |
-| Kamera ARP keşfi | Ham ARP süpürmesi (root olmadan `/proc/net/arp` / `ip neigh` fallback) |
+Key files (not an exhaustive tree):
 
-Root olmadan uygulama "kısıtlı mod"da çalışır: TCP connect taraması, pasif
-procfs gözlemi ve GUI kullanılabilir; ham soket gerektiren müdahaleler devre
-dışı kalır ve motorlar bunu arayüzde rozet/uyarı olarak bildirir.
-
----
-
-## 9. Proje Yapısı
-
-```
+```text
 BEAT-System/
-├── CMakeLists.txt              # Bağımlılıklar, OpenSSL tespiti, hedef tanımı
-├── README.md                   # Bu dosya
-├── include/                    # Başlık dosyaları
-│   ├── platform.h              # Platform soyutlaması (thread, mutex, iface)
-│   ├── utils.h                 # Dinamik dizi, hash map, string/IP/zaman yardımcıları
-│   ├── arp_scanner.h           # Ağ keşfi arayüzü
-│   ├── arp_block.h             # ARP black-hole motoru arayüzü
-│   ├── port_scanner.h          # Stealth port tarayıcı arayüzü
-│   ├── network_monitor.h       # PCAP yakalama + paket kaydı + PDU modeli
-│   ├── network_ids.h           # IDS kural motoru ve LAN tehdit modeli
-│   ├── filter_engine.h         # Display filtre ayrıştırıcı
-│   ├── raw_inject.h            # Ham Ethernet/IP/UDP/TCP kare enjeksiyonu
-│   ├── quic_sni.h              # QUIC Initial → TLS SNI çıkarımı
-│   ├── site_block.h            # Site karartma motoru (sinkhole/RST/iptables)
-│   ├── cam_net.h               # Kamera için TCP/TLS + HTTP istemci + MD5/SHA1/HMAC/base64 + Digest
-│   ├── camera_discovery.h      # Kamera keşif motoru (port/RTSP/HTTP/ONVIF/OUI + kanıt/güven skoru)
-│   ├── camera_access.h         # Otonom erişim motoru (yol keşfi, kimlik denemesi, snapshot)
-│   ├── camera_vuln.h           # Parmak izi + zafiyet sondaları + ONVIF istemcisi + kimlik DB
-│   ├── video_stream.h          # Uygulama-içi RTSP/MJPEG izleme (ffmpeg → raylib texture)
-│   ├── sentinel.h              # SENTINEL faz motoru (firmware analizi dahil)
-│   └── gui.h                   # GUI modülü arayüzü ve tema paleti
-├── lib/
-│   └── raygui.h                # Raygui (header-only)
-├── src/
-│   ├── main.c                  # Giriş: GUI, --headless, --sentinel-fw
-│   ├── platform.c              # Thread / mutex / arayüz soyutlamaları
-│   ├── utils.c                 # Yardımcı fonksiyonlar
-│   ├── arp_scanner.c           # Ağ keşfi (raw ARP / /proc/net/arp / ip neigh)
-│   ├── arp_block.c             # ARP black-hole motoru
-│   ├── port_scanner.c          # Port tarama (TCP connect + raw varyantlar)
-│   ├── network_monitor.c       # libpcap yakalama, L2–L7 dissector, pcap kaydı
-│   ├── network_ids.c           # IDS kuralları, akış/host tablosu, skorlama
-│   ├── filter_engine.c         # Display filtre ayrıştırıcı
-│   ├── raw_inject.c            # Ham kare kurucu/gönderici + checksum
-│   ├── quic_sni.c              # QUIC SNI çözücü (OpenSSL varsa)
-│   ├── site_block.c            # Site karartma + iptables katmanı
-│   ├── cam_net.c               # Kamera ağ/kripto altyapısı (saf-C MD5/SHA1/HMAC, HTTP, Digest)
-│   ├── camera_discovery.c      # Kamera keşfi: ARP+port+RTSP+HTTP+ONVIF+SSDP/mDNS+OUI, self/gateway dışlama
-│   ├── camera_access.c         # Otonom erişim: yol keşfi, varsayılan/elle kimlik, arka plan işçi
-│   ├── camera_vuln.c           # Parmak izi, Hikvision/Dahua/Xiongmai sondaları, ONVIF, wordlist
-│   ├── video_stream.c          # Görünmez ffmpeg alt-süreci → RGB kare → Texture2D; kayıt/reconnect
-│   ├── sentinel_core.c         # SENTINEL orkestrasyon ve durum
-│   ├── sentinel_fw.c           # Firmware açma + crypt(3) hash doğrulama
-│   ├── sentinel_proto.c        # Protokol mantık kontrolleri
-│   ├── sentinel_fuzz.c         # Yapı-farkındalıklı fuzz
-│   ├── sentinel_exploit.c      # Exploit / karar motoru
-│   └── gui.c                   # Raylib/Raygui arayüz (3 sekme + kamera yüzeyi)
-└── assets/fonts/               # GUI yazı tipi (Roboto-Regular.ttf)
+├── CMakeLists.txt
+├── README.md
+├── assets/fonts/Roboto-Regular.ttf
+├── lib/raygui.h
+├── include/
+│   ├── gui.h
+│   ├── core/{platform.h,utils.h}
+│   ├── network/{arp_scanner,arp_block,network_monitor,network_ids,
+│   │            filter_engine,raw_inject,quic_sni,site_block}.h
+│   ├── portscan/port_scanner.h
+│   └── sentinel/{sentinel,sentinel_net,sentinel_discovery,
+│                 sentinel_vuln,sentinel_access,sentinel_video}.h
+└── src/
+    ├── main.c
+    ├── core/{platform.c,utils.c}
+    ├── gui/{gui_app,gui_dashboard,gui_alarms,gui_packets,gui_portscan,
+    │        gui_siteblock,gui_sentinel,gui_scope,gui_widgets}.c
+    ├── gui/gui_internal.h
+    ├── network/{arp_scanner,arp_block,network_monitor,network_ids,
+    │            filter_engine,raw_inject,quic_sni,site_block}.c
+    ├── portscan/port_scanner.c
+    └── sentinel/{sentinel_net,sentinel_discovery,sentinel_vuln,
+                  sentinel_access,sentinel_video,sentinel_fw}.c
 ```
 
-> `build/` dizini derleme çıktısıdır ve sürüm kontrolüne dahil edilmez.
+Module dependency map (direct, file-level):
+
+| Module | Responsibility | Main dependencies |
+|---|---|---|
+| `core/platform.c` | Threads, mutexes, interfaces, process helpers | libc, pthread |
+| `core/utils.c` | Dynamic arrays, string/IP/time helpers | libc |
+| `network/arp_scanner.c` | Discovery and classification | platform, utils |
+| `network/network_monitor.c` | Capture, dissection, `PacketRecord`, pcap writer | platform, utils, quic_sni |
+| `network/filter_engine.c` | Display-filter parser/evaluator | network_monitor |
+| `network/network_ids.c` | Signatures, flow/host state, scoring | network_monitor, platform |
+| `network/raw_inject.c` | Raw Ethernet/IP/UDP/TCP/ICMP frames | platform |
+| `network/arp_block.c` | ARP black-hole | raw_inject, platform |
+| `network/site_block.c` | Rules, injection, iptables, observations | network_monitor, raw_inject, platform |
+| `portscan/port_scanner.c` | Port/service/version probes | platform, utils |
+| `gui/gui_*.c` | Rendering and UI actions | gui_widgets, gui_internal, all engines |
+| `sentinel/sentinel_discovery.c` | Camera discovery and exclusion | sentinel_net, platform |
+| `sentinel/sentinel_vuln.c` | Fingerprint, probes, credential DB | sentinel_net |
+| `sentinel/sentinel_access.c` | RTSP/HTTP access worker | sentinel_net, sentinel_vuln |
+| `sentinel/sentinel_video.c` | ffmpeg → RGB frames → texture | platform, ffmpeg |
+| `sentinel/sentinel_fw.c` | Firmware unpack/analysis | platform, sentinel_net |
+
+The file-level dependency map was cross-checked against the generated repository graph in `graphify-out/graph.json` (52 files, 1,115 nodes, 3,647 edges; graph built from commit `27f0f08d`).
 
 ---
 
-## 10. Notlar ve Bilinen Sınırlar
+## 10. Limits and operational notes
 
-- **Doğrulama:** IDS kural motoru, akış tablosu ve site karartma yolları
-  geliştirme sırasında kural/paket düzeyinde test edilmiştir; gerçek trafikte
-  yanlış-pozitif oranını ölçmek için `--headless` modu kullanılabilir.
-- **QUIC:** SNI çözümleme OpenSSL'e bağlıdır; OpenSSL olmadan UDP/443
-  trafiği için `ICMP port unreachable` fallback'i uygulanır.
-- **ARP black-hole MITM değildir:** trafik yönlendirilmez, yalnızca hedefin
-  ARP tablosu zehirlenir; kaldırma işlemi doğru ARP Reply'ları ile anında
-  geri alınır (ARP zaten 30–60 sn içinde kendiliğinden düzelir).
-- **Kamera hattı:** keşif, erişim ve izleme aynı pencerede çalışır. Canlı
-  görüntü `ffmpeg`'e bağlıdır. Marka ve firmware farkı, sertleştirme, kimlik
-  politikası ve ağ segmentasyonu başarıyı belirler.
-- **Firmware açma:** `--sentinel-fw` hash doğrulaması için `libcrypt` ile
-  derlenir. `binwalk` / `unsquashfs` / `debugfs` yoksa ilgili katman açılmaz
-  ve raporda atlanmış görünür.
-- **TLS sondası:** HTTPS/ONVIF-over-TLS denemeleri yalnızca OpenSSL derlemede
-  tanımlıysa çalışır; aksi halde HTTPS adımı atlanır (Basic/Digest/RTSP yine
-  denenir).
-- **ffmpeg bağımlılığı:** canlı izleme, snapshot ve kayıt çalışma zamanında
-  `ffmpeg`'e bağlıdır; binary yoksa keşif/erişim çalışır ama görüntü açılamaz.
+- **GUI port scanner is connect-only.** `port_scanner.c` contains raw scan modes, but the current GUI always calls the TCP connect path. Do not expect SYN/FIN/Xmas/UDP/idle scans from the interface.
+- **Site blocking needs an in-path position.** Without the ARP spoof/MITM started by `İZLE` or `AĞI İZLE`, only the local host's own traffic can be enforced through `INPUT`/`OUTPUT`.
+- **ARP black-hole is not a MITM.** It does not forward traffic; it only poisons ARP entries. Removal restores connectivity, and ARP entries also age out on their own.
+- **IDS needs a non-empty watchlist.** This applies to both GUI and headless mode. Empty scope means zero processed packets.
+- **Camera view requires ffmpeg and an access result.** The watch grid offers live view and snapshot only; recording code exists in the video module but is not exposed by the current UI. Decode is software-only in the GUI. Camera success depends on vendor, firmware, hardening, credentials and network segmentation.
+- **Firmware analysis is not decryption.** Encrypted/high-entropy images are reported as encrypted; the tool does not break encryption.
+- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, ARP black-hole, site blocking and iptables are unavailable.
+- **No automated test suite.** Build and runtime verification are manual (sections 5.3 and 6.4).
+- **Warnings are expected.** The current GCC build emits warnings but is not built with `-Werror`.
 
 ---
 
-## 11. Yasal Uyarı
+## 11. Legal
 
-Bu araç **yalnızca eğitim ve yetkili güvenlik testleri** amacıyla
-geliştirilmiştir. Sahip olmadığınız veya test etme izniniz bulunmayan ağ ve
-sistemlere karşı kullanmak yasaktır. Kullanım sorumluluğu tamamen kullanıcıya
-aittir.
+BEAT System is intended for education and authorized security testing only. Using it against networks or devices you do not own, or do not have explicit permission to test, may be illegal. The user is solely responsible for compliance with applicable law and for any consequences of use.

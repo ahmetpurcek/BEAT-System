@@ -1,0 +1,117 @@
+/*
+ * gui_internal.h — GUI modulleri arasi paylasim basligi
+ *
+ * src/gui.c'nin 9 parcaya bolunmesiyle olusan dosyalar arasinda
+ * paylasilan tipler/prototipler/extern bildirimleri burada toplanir.
+ * Her gui_*.c dosyasi ilk olarak bu basligi include eder.
+ */
+#ifndef GUI_INTERNAL_H
+#define GUI_INTERNAL_H
+
+#include "gui.h"
+#include "arp_scanner.h"
+#include "filter_engine.h"
+#include "network_monitor.h"
+#include "network_ids.h"
+#include "arp_block.h"
+#include "platform.h"
+#include "port_scanner.h"
+#include "site_block.h"
+#include "utils.h"
+#include "sentinel_discovery.h"
+#include "sentinel_access.h"
+#include "sentinel_vuln.h"
+#include "sentinel_video.h"
+#include "sentinel.h"
+#include "raygui.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <arpa/inet.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+
+/* Izleme listesi kapasitesi (extern bildirimlerinde gerekli) */
+#define MON_LIST_MAX 128
+
+/* ===== Moduller arasi paylasilan durum ===== */
+extern GuiTab g_active_tab;
+extern char g_capture_active_ip[MAX_IP_LEN];
+extern int g_capture_all;
+extern char g_capture_iface[MAX_IFACE_LEN];
+extern Font g_custom_font;
+extern int g_ids_alert_count;
+extern int g_ids_alert_map[IDS_MAX_GUI_ALERTS];
+extern int g_ids_alert_view_count;
+extern IdsGuiAlert g_ids_alerts_snapshot[IDS_MAX_GUI_ALERTS];
+extern int g_ids_sev_filter;
+extern double g_last_refresh;
+extern int g_mon_count;
+extern char g_mon_ips[MON_LIST_MAX][MAX_IP_LEN];
+extern char g_mon_notice[128];
+extern double g_mon_notice_ts;
+extern int g_nm_flow_dirty;
+extern int g_nm_flow_paused;
+extern ScanResults g_scan;
+extern ScanLog g_scanlog;
+extern float g_scroll_device_detail;
+extern char g_selected_device_ip[MAX_IP_LEN];
+extern int g_selected_packet_num;
+extern float g_ui_scale;
+
+/* ===== Moduller arasi fonksiyonlar ===== */
+void mon_notice_set(const char *msg);
+int mon_list_has(const char *ip);
+int mon_list_active(void);
+int mon_list_toggle(const char *ip);
+int mon_list_remove_at(int idx);
+void ids_rebuild_alert_view(void);
+void mon_list_sync_scope(void);
+void BeginScissorModeScaled(int x, int y, int width, int height);
+void DrawTextC(const char *text, int x, int y, int size, Color color);
+int ui_text_w(const char *text, int size);
+void DrawRoundedPanel(Rectangle r, Color bg, Color border);
+Color ui_alpha(Color c, int a);
+Color ui_mix(Color a, Color b, float t);
+void draw_shield_icon(float cx, float cy, float s, Color fill, Color outline);
+void draw_led(float x, float y, float r, Color c, int pulse);
+void draw_dot_label(int x, int y, Color dot, const char *label, int size, Color text);
+const char *sev_tr(const char *sev);
+Color severity_color(const char *sev);
+Color cve_severity_color(const char *sev);
+Color proto_color(const char *proto);
+void draw_custom_scrollbar(float x, float y, float w, float view_h, float content_h, float *scroll);
+void draw_panel_title(int x, int y, const char *title, int size, Color color);
+void draw_badge(int x, int y, const char *text, int size, Color color);
+void gui_camera_init(void);
+void gui_camera_cleanup(void);
+void gui_camera_tick(void);
+void draw_header(int W);
+void draw_tabs(int W);
+void draw_stat_card(Rectangle r, const char *label, const char *value, Color valColor, const char *sub);
+void blocklist_refresh(void);
+void draw_panel_dashboard(int W, int H);
+void capture_stop_all(void);
+void capture_start_all(void);
+void capture_start_for(const char *ip);
+void draw_panel_security(int W, int H);
+void sbui_job_shutdown(void);
+void draw_panel_site_block(int W, int H);
+void draw_panel_packets(int W, int H);
+void draw_panel_ports(int W, int H);
+void gui_init(int width, int height);
+void gui_cleanup(void);
+int gui_should_close(void);
+Font gui_font(void);
+float gui_scale(void);
+void gui_draw(void);
+void gui_select_device(const char *ip);
+void draw_panel_sentinel(int W, int H);
+
+#endif /* GUI_INTERNAL_H */

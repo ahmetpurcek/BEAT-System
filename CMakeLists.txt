@@ -13,7 +13,17 @@ endif()
 set(SOURCES
     # kok
     src/main.c
-    src/gui.c
+
+    # gui (src/gui.c'den bolundu; sira bagimsizdir)
+    src/gui/gui_app.c
+    src/gui/gui_alarms.c
+    src/gui/gui_dashboard.c
+    src/gui/gui_packets.c
+    src/gui/gui_portscan.c
+    src/gui/gui_scope.c
+    src/gui/gui_sentinel.c
+    src/gui/gui_siteblock.c
+    src/gui/gui_widgets.c
 
     # core
     src/core/platform.c
@@ -58,6 +68,7 @@ target_include_directories(beat_system PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include/portscan
     ${CMAKE_CURRENT_SOURCE_DIR}/include/sentinel
     ${CMAKE_CURRENT_SOURCE_DIR}/lib
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/gui
 )
 
 # GNU uzantilari (raw soket, getifaddrs vb.)

@@ -11,37 +11,52 @@ endif()
 
 # Kaynak dosyalar
 set(SOURCES
+    # kok
     src/main.c
-    src/platform.c
-    src/utils.c
-    src/arp_scanner.c
-    src/network_monitor.c
-    src/network_ids.c
-    src/arp_block.c
-    src/port_scanner.c
     src/gui.c
-    src/filter_engine.c
-    src/raw_inject.c
-    src/quic_sni.c
-    src/site_block.c
-    src/camera_discovery.c
-    src/camera_access.c
-    src/video_stream.c
-    src/cam_net.c
-    src/camera_vuln.c
-    src/sentinel_core.c
-    src/sentinel_fw.c
-    src/sentinel_proto.c
-    src/sentinel_fuzz.c
-    src/sentinel_exploit.c
+
+    # core
+    src/core/platform.c
+    src/core/utils.c
+
+    # network
+    src/network/arp_scanner.c
+    src/network/arp_block.c
+    src/network/network_monitor.c
+    src/network/filter_engine.c
+    src/network/quic_sni.c
+    src/network/network_ids.c
+    src/network/raw_inject.c
+    src/network/site_block.c
+
+    # portscan
+    src/portscan/port_scanner.c
+
+    # sentinel
+    src/sentinel/cam_net.c
+    src/sentinel/camera_discovery.c
+    src/sentinel/camera_vuln.c
+    src/sentinel/camera_access.c
+    src/sentinel/video_stream.c
+    src/sentinel/sentinel_core.c
+    src/sentinel/sentinel_proto.c
+    src/sentinel/sentinel_exploit.c
+    src/sentinel/sentinel_fuzz.c
+    src/sentinel/sentinel_fw.c
 )
 
 # Hedef
 add_executable(beat_system ${SOURCES})
 
 # Header dizinleri (yalnizca bu hedef icin)
+# Not: #include "x.h" satirlari degismeden derlensin diye her alt klasor
+# ayri ayri aranir; header adlari tum agacta benzersizdir.
 target_include_directories(beat_system PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/network
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/portscan
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/sentinel
     ${CMAKE_CURRENT_SOURCE_DIR}/lib
 )
 

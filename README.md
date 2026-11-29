@@ -137,25 +137,6 @@ Notes:
 
 `tar`, `gzip` and `cpio` are used directly by the firmware path and are normally present in the base system.
 
-### 3.3 Verified build environment
-
-The commands in this README were verified with a clean out-of-tree build on:
-
-| Item | Version |
-|---|---|
-| Distribution | Kali GNU/Linux Rolling |
-| Kernel | `7.2.15+kali-amd64` |
-| Compiler | GCC 16.2.0 |
-| CMake | 4.3.4 |
-| pkg-config | 2.5.1 |
-| raylib | 6.2.0 (`libraylib-dev 6.2+ds-1`) |
-| GLFW | 3.5.1 |
-| libpcap | 1.11.0 |
-| OpenSSL | 3.6.5 |
-| libcrypt | 1:4.5.2 |
-
-Other versions may work, but they are not verified by this document.
-
 ---
 
 ## 4. Installation (Kali/Debian)

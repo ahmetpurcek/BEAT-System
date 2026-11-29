@@ -1,5 +1,5 @@
 /*
- * camera_vuln.h — Kamera parmak izi, bilinen zafiyet sondalari, ONVIF istemcisi
+ * sentinel_vuln.h — Kamera parmak izi, bilinen zafiyet sondalari, ONVIF istemcisi
  *
  * Uc ana yetenek:
  *   1) Ureticiye ozel HTTP "device info" endpoint parmak izi (model/firmware).
@@ -27,22 +27,22 @@ enum {
 /* --- Varsayilan kimlik DB --- */
 typedef struct { const char *user; const char *pass; } CamCred;
 /* Genis varsayilan kimlik tablosu (NULL ile sonlanir). */
-const CamCred *camera_vuln_default_creds(int *count);
+const CamCred *sentinel_vuln_default_creds(int *count);
 
 /* Kombinasyon saldirisi icin ayri kullanici ve parola aday listeleri
  * (NULL ile sonlanir). Kullanici x parola capraz carpimi uretilir. */
-const char *const *camera_vuln_usernames(int *count);
-const char *const *camera_vuln_passwords(int *count);
+const char *const *sentinel_vuln_usernames(int *count);
+const char *const *sentinel_vuln_passwords(int *count);
 
 /* Harici wordlist yukleyici. Dosya satirlari "kullanici:parola"
  * (iki nokta yoksa yalniz parola; bos/# ile baslayan satirlar atlanir).
  * Yuklenen kayitlar internal tabloya eklenir ve kombinasyon/tam-liste
  * dongusunde kullanilir. Doner: eklenen kayit sayisi (>=0), hata: -1. */
-int camera_vuln_load_wordlist(const char *path);
+int sentinel_vuln_load_wordlist(const char *path);
 /* Yuklenen toplam harici kayit sayisi. */
-int camera_vuln_wordlist_count(void);
+int sentinel_vuln_wordlist_count(void);
 /* Harici wordlist kayitlarini dondurur (NULL ile sonlanmaz; count ile). */
-const CamCred *camera_vuln_wordlist_creds(int *count);
+const CamCred *sentinel_vuln_wordlist_creds(int *count);
 
 /* --- HTTP kimlik dogrulama (web UI) --- */
 /* Bir kullanici/parola ciftini HTTP uzerinden dener:
@@ -53,7 +53,7 @@ const CamCred *camera_vuln_wordlist_creds(int *count);
  * Doner: 1 = kimlik gecerli, 0 = gecersiz, -1 = endpoint yok/ulasilamadi.
  * session_out'a (verilirse) alinan token/cerez, image_out'a (verilirse)
  * cekilen kare dosyasi yolu yazilir; detail insan-okur aciklama alir. */
-int camera_vuln_http_auth(const char *ip, int port, int tls,
+int sentinel_vuln_http_auth(const char *ip, int port, int tls,
                           const char *vendor_hint,
                           const char *user, const char *pass,
                           char *session_out, int slen,
@@ -62,7 +62,7 @@ int camera_vuln_http_auth(const char *ip, int port, int tls,
 /* --- HTTP parmak izi --- */
 /* Ureticiye ozel device-info endpoint'lerini dener; vendor/model/firmware doldurur.
  * Doner: eslesen endpoint sayisi (0 = bulunamadi). */
-int camera_vuln_fingerprint_http(const char *ip, int port, int tls,
+int sentinel_vuln_fingerprint_http(const char *ip, int port, int tls,
                                  char *vendor, int vlen,
                                  char *model, int mlen,
                                  char *firmware, int flen,
@@ -71,12 +71,12 @@ int camera_vuln_fingerprint_http(const char *ip, int port, int tls,
 /* --- Bilinen zafiyet sondalari --- */
 /* vendor_hint: kesiften gelen uretici adi (NULL olabilir); ipucu yoksa tum
  * sondalar denenir. Doner: CAM_VULN_* maskesi; detail'a insan-okur aciklama. */
-unsigned camera_vuln_probe_authbypass(const char *ip, int port, int tls,
+unsigned sentinel_vuln_probe_authbypass(const char *ip, int port, int tls,
                                       const char *vendor_hint,
                                       char *detail, int dlen);
 
 /* --- Snapshot URL adaylari (erisim dogrulandiktan sonra tek kare cekmek icin) --- */
-const char *const *camera_vuln_snapshot_paths(int *count);
+const char *const *sentinel_vuln_snapshot_paths(int *count);
 
 /* --- ONVIF device-service --- */
 typedef struct {

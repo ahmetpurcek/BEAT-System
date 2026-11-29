@@ -1,5 +1,5 @@
 /*
- * cam_net.h — Kamera modulu icin paylasilan ag + kripto altyapisi
+ * sentinel_net.h — Kamera modulu icin paylasilan ag + kripto altyapisi
  *
  * Amac: kamera kesif/erisim modullerinin ihtiyac duydugu dusuk seviye
  * islevleri tek yerde toplamak:
@@ -25,24 +25,24 @@ typedef struct {
 
 /* Zaman asimli baglanti. tls=1 ise TLS el sikismasi yapilir (HAVE_OPENSSL
  * tanimli degilse tls istegi -2 ile reddedilir). Doner: 0 ok, <0 hata. */
-int  cam_conn_open(CamConn *c, const char *ip, int port, int timeout_ms, int tls);
-int  cam_conn_write(CamConn *c, const void *buf, int len, int timeout_ms);
+int  sentinel_net_conn_open(CamConn *c, const char *ip, int port, int timeout_ms, int tls);
+int  sentinel_net_conn_write(CamConn *c, const void *buf, int len, int timeout_ms);
 /* En fazla timeout_ms icinde len bayta kadar okur; doner: okunan >=0, <0 hata. */
-int  cam_conn_read(CamConn *c, void *buf, int len, int timeout_ms);
-void cam_conn_close(CamConn *c);
+int  sentinel_net_conn_read(CamConn *c, void *buf, int len, int timeout_ms);
+void sentinel_net_conn_close(CamConn *c);
 
 /* ================= Kripto (saf C) ================= */
-void cam_b64_encode(const unsigned char *in, int len, char *out, int outlen);
+void sentinel_net_b64_encode(const unsigned char *in, int len, char *out, int outlen);
 
-void cam_md5(const unsigned char *in, size_t len, unsigned char out[16]);
-void cam_md5_hex(const void *in, size_t len, char out[33]);
+void sentinel_net_md5(const unsigned char *in, size_t len, unsigned char out[16]);
+void sentinel_net_md5_hex(const void *in, size_t len, char out[33]);
 
-void cam_sha1(const unsigned char *in, size_t len, unsigned char out[20]);
+void sentinel_net_sha1(const unsigned char *in, size_t len, unsigned char out[20]);
 /* SHA1 -> base64 (ONVIF PasswordDigest icin). */
-void cam_sha1_b64(const void *in, size_t len, char *out, int outlen);
+void sentinel_net_sha1_b64(const void *in, size_t len, char *out, int outlen);
 
 /* Rastgele nonce uret (hex yaz). */
-void cam_make_nonce(char *out, int outlen);
+void sentinel_net_make_nonce(char *out, int outlen);
 
 /* ================= HTTP istemcisi ================= */
 typedef struct {
@@ -60,19 +60,19 @@ typedef struct {
  * resp (NULL degilse) ayristirilmis basliklarla doldurulur.
  * Doner: 0 ok (yanit alindi), <0 baglanti hatasi. (status ayrica bildirilir.)
  */
-int cam_http_request(const char *ip, int port, int tls,
+int sentinel_net_http_request(const char *ip, int port, int tls,
                      const char *method, const char *path,
                      const char *host_header, const char *extra_headers,
                      int timeout_ms, char *body, int bodylen, CamHttpResp *resp);
 
 /* RFC 2617 Digest Authorization basligi uretir. auth_extra icine
  * "Authorization: Digest ...\r\n" yazilir. */
-void cam_http_digest_header(const char *user, const char *pass,
+void sentinel_net_http_digest_header(const char *user, const char *pass,
                             const char *www_auth /* 401 basligi */,
                             const char *method, const char *uri,
                             char *out, int outlen);
 
 /* WWW-Authenticate basliginda "digest" var mi? */
-int  cam_wwwauth_is_digest(const char *www_auth);
+int  sentinel_net_wwwauth_is_digest(const char *www_auth);
 
 #endif /* CAM_NET_H */

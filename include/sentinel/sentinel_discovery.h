@@ -1,5 +1,5 @@
 /*
- * camera_discovery.h — Kamera Keşif Motoru
+ * sentinel_discovery.h — Kamera Keşif Motoru
  *
  * Yerel ağdaki IP kameralarını (RTSP / ONVIF / HTTP arayüzü / OUI) tespit eder.
  * Aktif yöntemler:
@@ -86,42 +86,42 @@ typedef struct {
 } CameraScanResults;
 
 /* ========== Yaşam Döngüsü ========== */
-void camera_discovery_init(void);
-void camera_discovery_cleanup(void);
+void sentinel_discovery_init(void);
+void sentinel_discovery_cleanup(void);
 
 /* ========== Tarama ========== */
 /* Senkron tarama. cidr == NULL/boş ise yerel arayüzün ağ aralığı kullanılır.
  * Döner: bulunan kamera sayısı (>=0), hata: -1. */
-int  camera_discovery_scan(const char *cidr);
+int  sentinel_discovery_scan(const char *cidr);
 
 /* Arka plan (asenkron) tarama. Aynı anda tek tarama çalışır. */
-void camera_discovery_start_async(const char *cidr);
+void sentinel_discovery_start_async(const char *cidr);
 
 /* Çalışan taramayı iptal et (sonuçlar korunur). */
-void camera_discovery_cancel(void);
+void sentinel_discovery_cancel(void);
 
-int  camera_discovery_is_scanning(void);
+int  sentinel_discovery_is_scanning(void);
 
 /* Sonuçları güvenli şekilde kopyalar. */
-void camera_discovery_get_results(CameraScanResults *out);
+void sentinel_discovery_get_results(CameraScanResults *out);
 
 /* Sadece kamera kayıtlarını kopyalar; döner: kopyalanan kayıt sayısı. */
-int  camera_discovery_get_cameras(CameraDevice *out, int max_count);
+int  sentinel_discovery_get_cameras(CameraDevice *out, int max_count);
 
 /* ========== Yardımcılar ========== */
 /* Kameranın RTSP URL'sini döndürür; kayıtta yoksa "rtsp://ip:port/" üretir. */
-const char *camera_discovery_rtsp_url(const CameraDevice *cam, char *buf, int len);
+const char *sentinel_discovery_rtsp_url(const CameraDevice *cam, char *buf, int len);
 
 /* MAC OUI -> bilinen kamera üreticisi mi? Üretici adı vendor_out'a yazılır.
  * Döner: 1 = kamera üreticisi, 0 = değil/bilinmiyor. */
-int  camera_discovery_oui_is_camera(const char *mac, char *vendor_out, int len);
+int  sentinel_discovery_oui_is_camera(const char *mac, char *vendor_out, int len);
 
 /* Kamera web arayüzünde çalışan bir yolu tarayıp göstermek için: varsayılan
  * akış yolları listesi (erişim motoru kullanır). */
-const char *const *camera_discovery_common_rtsp_paths(int *count_out);
+const char *const *sentinel_discovery_common_rtsp_paths(int *count_out);
 
 /* ========== Log ========== */
-void camera_discovery_log(const char *fmt, ...);
-int  camera_discovery_get_log(char lines[][256], int max_lines);
+void sentinel_discovery_log(const char *fmt, ...);
+int  sentinel_discovery_get_log(char lines[][256], int max_lines);
 
 #endif /* CAMERA_DISCOVERY_H */

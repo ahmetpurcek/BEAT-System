@@ -11,7 +11,7 @@
  * yalnizca okur (sn_surface_scan).
  */
 #include "sentinel.h"
-#include "camera_discovery.h"
+#include "sentinel_discovery.h"
 #include "utils.h"
 
 #include <stdarg.h>
@@ -536,7 +536,7 @@ static int in_window(const char *win) {
 int sn_surface_scan(void) {
     CameraScanResults res;
     memset(&res, 0, sizeof(res));
-    camera_discovery_get_results(&res);
+    sentinel_discovery_get_results(&res);
 
     int added = 0;
     for (int i = 0; i < res.count && i < CAM_MAX_DEVICES; i++) {

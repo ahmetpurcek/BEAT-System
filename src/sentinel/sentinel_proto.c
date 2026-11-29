@@ -16,8 +16,8 @@
  * "calismis gibi" sunulmaz.
  */
 #include "sentinel.h"
-#include "cam_net.h"
-#include "camera_discovery.h"
+#include "sentinel_net.h"
+#include "sentinel_discovery.h"
 #include "utils.h"
 
 #include <stdio.h>
@@ -62,10 +62,10 @@ static void signature_learn(const char *vendor, const char *sig, const char *sam
 static int rtsp_send(const char *ip, int port, const char *req, char *resp, int rlen) {
     CamConn c;
     memset(&c, 0, sizeof(c));
-    if (cam_conn_open(&c, ip, port, PROTO_TIMEOUT_MS, 0) != 0) return -1;
-    cam_conn_write(&c, req, (int)strlen(req), PROTO_TIMEOUT_MS);
-    int n = cam_conn_read(&c, resp, rlen - 1, PROTO_TIMEOUT_MS);
-    cam_conn_close(&c);
+    if (sentinel_net_conn_open(&c, ip, port, PROTO_TIMEOUT_MS, 0) != 0) return -1;
+    sentinel_net_conn_write(&c, req, (int)strlen(req), PROTO_TIMEOUT_MS);
+    int n = sentinel_net_conn_read(&c, resp, rlen - 1, PROTO_TIMEOUT_MS);
+    sentinel_net_conn_close(&c);
     if (n <= 0) { resp[0] = '\0'; return -1; }
     resp[n] = '\0';
     return n;
@@ -169,7 +169,7 @@ static int soap_post(SnTarget *t, int port, const char *body, const char *soap_a
              "SOAPAction: \"%s\"\r\n", soap_action);
     CamHttpResp r;
     memset(&r, 0, sizeof(r));
-    int rc = cam_http_request(t->ip, port, 0, "POST", "/onvif/device_service",
+    int rc = sentinel_net_http_request(t->ip, port, 0, "POST", "/onvif/device_service",
                               NULL, hdr, PROTO_TIMEOUT_MS, resp, rlen, &r);
     if (rc != 0) return -1;
     return r.status;
@@ -185,7 +185,7 @@ static void soap_envelope(char *out, int olen, const char *body) {
 
 static void soap_usertoken(char *out, int olen, const char *user, const char *pass) {
     char nonce[40];
-    cam_make_nonce(nonce, sizeof(nonce));
+    sentinel_net_make_nonce(nonce, sizeof(nonce));
     char digest_in[128];
     time_t now = time(NULL);
     struct tm tmv;
@@ -196,7 +196,7 @@ static void soap_usertoken(char *out, int olen, const char *user, const char *pa
              tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
     snprintf(digest_in, sizeof(digest_in), "%s%s%s", nonce, created, pass);
     char pd[64];
-    cam_sha1_b64(digest_in, strlen(digest_in), pd, sizeof(pd));
+    sentinel_net_sha1_b64(digest_in, strlen(digest_in), pd, sizeof(pd));
     snprintf(out, (size_t)olen,
         "<wsse:Security xmlns:wsse=\"http://docs.oasis-open.org/wss/2004/01/"
         "oasis-200401-wss-wssecurity-secext-1.0.xsd\">"
@@ -295,7 +295,7 @@ static void onvif_service_leak(SnTarget *t, int port) {
 
 static int http_get_path(SnTarget *t, int port, const char *path,
                          char *body, int blen, CamHttpResp *r) {
-    return cam_http_request(t->ip, port, 0, "GET", path, NULL, NULL,
+    return sentinel_net_http_request(t->ip, port, 0, "GET", path, NULL, NULL,
                             PROTO_TIMEOUT_MS, body, blen, r);
 }
 
@@ -343,7 +343,7 @@ static void http_logic_tests(SnTarget *t, int port) {
     {
         CamConn c;
         memset(&c, 0, sizeof(c));
-        if (cam_conn_open(&c, t->ip, port, PROTO_TIMEOUT_MS, 0) == 0) {
+        if (sentinel_net_conn_open(&c, t->ip, port, PROTO_TIMEOUT_MS, 0) == 0) {
             const char *req =
                 "POST / HTTP/1.1\r\n"
                 "Host: x\r\n"
@@ -351,9 +351,9 @@ static void http_logic_tests(SnTarget *t, int port) {
                 "Transfer-Encoding: chunked\r\n"
                 "\r\n"
                 "0\r\n\r\nG";
-            cam_conn_write(&c, req, (int)strlen(req), PROTO_TIMEOUT_MS);
+            sentinel_net_conn_write(&c, req, (int)strlen(req), PROTO_TIMEOUT_MS);
             char r1[2048];
-            int n = cam_conn_read(&c, r1, sizeof(r1) - 1, PROTO_TIMEOUT_MS);
+            int n = sentinel_net_conn_read(&c, r1, sizeof(r1) - 1, PROTO_TIMEOUT_MS);
             if (n > 0) {
                 r1[n] = '\0';
                 int st = 0;
@@ -371,7 +371,7 @@ static void http_logic_tests(SnTarget *t, int port) {
                         "kanit degildir.", "");
                 }
             }
-            cam_conn_close(&c);
+            sentinel_net_conn_close(&c);
         }
     }
 
@@ -396,7 +396,7 @@ static void http_logic_tests(SnTarget *t, int port) {
     if (base.status == 401) {
         const char *wa = base.www_auth;
         sn_logf("proto: %s web arayuzu korumali (%s)", t->ip,
-                cam_wwwauth_is_digest(wa) ? "digest" : "basic/diger");
+                sentinel_net_wwwauth_is_digest(wa) ? "digest" : "basic/diger");
     }
 
     /* 5) Yonetim arayuzu surum sizintisi */
@@ -444,11 +444,11 @@ static void dvrip_probe(SnTarget *t, int port) {
 
     CamConn c;
     memset(&c, 0, sizeof(c));
-    if (cam_conn_open(&c, t->ip, port, 3000, 0) != 0) return;
-    cam_conn_write(&c, pkt, 32 + blen, 3000);
+    if (sentinel_net_conn_open(&c, t->ip, port, 3000, 0) != 0) return;
+    sentinel_net_conn_write(&c, pkt, 32 + blen, 3000);
     char resp[8192];
-    int n = cam_conn_read(&c, resp, sizeof(resp) - 1, 3000);
-    cam_conn_close(&c);
+    int n = sentinel_net_conn_read(&c, resp, sizeof(resp) - 1, 3000);
+    sentinel_net_conn_close(&c);
     if (n <= 40) return;
     resp[n] = '\0';
 
@@ -485,7 +485,7 @@ int sn_fingerprint_target(SnTarget *t) {
         for (int k = 0; k < i; k++) if (ports[k] == p) dup = 1;
         if (dup) continue;
         memset(&r, 0, sizeof(r));
-        if (cam_http_request(t->ip, p, 0, "GET", "/", NULL, NULL,
+        if (sentinel_net_http_request(t->ip, p, 0, "GET", "/", NULL, NULL,
                              PROTO_TIMEOUT_MS, body, sizeof(body), &r) == 0) {
             if (!t->http_port) t->http_port = p;
             if (r.server[0]) {
@@ -533,10 +533,10 @@ int sn_fingerprint_target(SnTarget *t) {
         snprintf(req, sizeof(req),
                  "OPTIONS rtsp://%s:%d/ RTSP/1.0\r\nCSeq: 1\r\n\r\n", t->ip, t->rtsp_port);
         CamConn c; memset(&c, 0, sizeof(c));
-        if (cam_conn_open(&c, t->ip, t->rtsp_port, PROTO_TIMEOUT_MS, 0) == 0) {
-            cam_conn_write(&c, req, (int)strlen(req), PROTO_TIMEOUT_MS);
-            int n = cam_conn_read(&c, rsp, sizeof(rsp) - 1, PROTO_TIMEOUT_MS);
-            cam_conn_close(&c);
+        if (sentinel_net_conn_open(&c, t->ip, t->rtsp_port, PROTO_TIMEOUT_MS, 0) == 0) {
+            sentinel_net_conn_write(&c, req, (int)strlen(req), PROTO_TIMEOUT_MS);
+            int n = sentinel_net_conn_read(&c, rsp, sizeof(rsp) - 1, PROTO_TIMEOUT_MS);
+            sentinel_net_conn_close(&c);
             if (n > 0) {
                 rsp[n] = '\0';
                 char *srv = strstr(rsp, "Server:");
@@ -555,7 +555,7 @@ int sn_fingerprint_target(SnTarget *t) {
     /* SoC ailesi tahmini: MAC OUI + banner */
     if (!t->soc[0] && t->mac[0]) {
         char ven[128];
-        if (camera_discovery_oui_is_camera(t->mac, ven, sizeof(ven)))
+        if (sentinel_discovery_oui_is_camera(t->mac, ven, sizeof(ven)))
             snprintf(t->soc, sizeof(t->soc), "OUI: %.50s", ven);
     }
 

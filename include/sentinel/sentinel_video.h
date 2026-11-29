@@ -1,5 +1,5 @@
 /*
- * video_stream.h — Uygulama-ici canli RTSP/MJPEG izleme motoru
+ * sentinel_video.h — Uygulama-ici canli RTSP/MJPEG izleme motoru
  *
  * Kamera akisini GORUNMEZ bir ffmpeg alt-sureci ile cozup ham RGB kareleri
  * bir borudan okur ve raylib Texture2D'ye cevirir. Boylece goruntu harici bir
@@ -56,43 +56,43 @@ typedef struct {
 } VideoStreamInfo;
 
 /* Sistem yasam dongusu */
-void video_stream_system_init(void);
-void video_stream_system_shutdown(void);
+void sentinel_video_system_init(void);
+void sentinel_video_system_shutdown(void);
 
 /* Bir akis acar. url: rtsp://[user:pass@]host:port/path veya http mjpeg.
  * w/h: decode hedef cozunurluk (0 -> varsayilan). mode: decode yontemi.
  * transport_tcp: rtsp icin 1=tcp, 0=udp. Doner: slot (>=0) veya -1. */
-int  video_stream_open(const char *url, int w, int h,
+int  sentinel_video_open(const char *url, int w, int h,
                        VideoDecodeMode mode, int transport_tcp);
 
 /* Akisi durdurur ve slotu serbest birakir. */
-void video_stream_close(int slot);
+void sentinel_video_close(int slot);
 
 /* Slot durumu / bilgisi. */
-int  video_stream_state(int slot);
+int  sentinel_video_state(int slot);
 
 /* Ana (render) thread: yeni kare varsa Texture2D'yi gunceller.
  * Doner: 1 = bu cagrida yeni kare yuklendi, 0 = degisiklik yok. */
-int  video_stream_poll(int slot);
+int  sentinel_video_poll(int slot);
 
 /* Ana (render) thread: cizime hazir texture. Hazir degilse id==0. */
-Texture2D video_stream_texture(int slot);
+Texture2D sentinel_video_texture(int slot);
 
 /* ffmpeg mevcut mu (bir kez). */
-int  video_stream_ffmpeg_available(void);
+int  sentinel_video_ffmpeg_available(void);
 
 /* Anlik kareyi diske yaz (uzanti .png/.jpg). Ana (render) thread'de cagrilmali.
  * Doner: 0 = yazildi, -1 = hata/slot bos. */
-int  video_stream_snapshot(int slot, const char *path);
+int  sentinel_video_snapshot(int slot, const char *path);
 
 /* Akisi diske kaydet (ffmpeg -c copy, yeniden kodlama yok). pattern: tek dosya
  * ya da %03d iceren segment sablonu. segment_sec>0 ise bolumlere ayrilir.
  * Doner: 0 = basladi, -1 = hata. */
-int  video_stream_record_start(int slot, const char *pattern, int segment_sec);
-void video_stream_record_stop(int slot);
-int  video_stream_recording(int slot);
+int  sentinel_video_record_start(int slot, const char *pattern, int segment_sec);
+void sentinel_video_record_stop(int slot);
+int  sentinel_video_recording(int slot);
 
 /* Akis kopunca otomatik yeniden baglanmayi ac/kapat (varsayilan: acik). */
-void video_stream_set_reconnect(int slot, int enable);
+void sentinel_video_set_reconnect(int slot, int enable);
 
 #endif /* VIDEO_STREAM_H */

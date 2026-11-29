@@ -1,11 +1,11 @@
 /*
- * video_stream.c — Uygulama-ici canli RTSP/MJPEG izleme motoru (implementasyon)
+ * sentinel_video.c — Uygulama-ici canli RTSP/MJPEG izleme motoru (implementasyon)
  *
  * Her akis icin:
  *   ffmpeg alt-sureci (ham rgb24 -> pipe)  -->  okuyucu thread  -->
  *   cift tampon  -->  ana thread: raylib Texture2D
  */
-#include "video_stream.h"
+#include "sentinel_video.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -445,7 +445,7 @@ static int vs_probe_mode(const char *url, int w, int h, VideoDecodeMode mode,
 }
 
 /* ---------- Genel API ---------- */
-void video_stream_system_init(void) {
+void sentinel_video_system_init(void) {
     if (g_vs_init) return;
     for (int i = 0; i < VS_MAX_STREAMS; i++) {
         memset(&g_vs[i], 0, sizeof(g_vs[i]));
@@ -458,23 +458,23 @@ void video_stream_system_init(void) {
     g_vs_init = 1;
 }
 
-void video_stream_system_shutdown(void) {
+void sentinel_video_system_shutdown(void) {
     if (!g_vs_init) return;
     for (int i = 0; i < VS_MAX_STREAMS; i++)
-        if (g_vs[i].used) video_stream_close(i);
+        if (g_vs[i].used) sentinel_video_close(i);
     g_vs_init = 0;
 }
 
-int video_stream_ffmpeg_available(void) {
+int sentinel_video_ffmpeg_available(void) {
     static int cached = -1;
     if (cached >= 0) return cached;
     cached = (system("command -v ffmpeg >/dev/null 2>&1") == 0) ? 1 : 0;
     return cached;
 }
 
-int video_stream_open(const char *url, int w, int h, VideoDecodeMode mode,
+int sentinel_video_open(const char *url, int w, int h, VideoDecodeMode mode,
                       int transport_tcp) {
-    if (!g_vs_init) video_stream_system_init();
+    if (!g_vs_init) sentinel_video_system_init();
     if (!url || !url[0]) return -1;
     if (w <= 0) w = VS_DEFAULT_W;
     if (h <= 0) h = VS_DEFAULT_H;
@@ -559,7 +559,7 @@ int video_stream_open(const char *url, int w, int h, VideoDecodeMode mode,
     return slot;
 }
 
-void video_stream_close(int slot) {
+void sentinel_video_close(int slot) {
     if (slot < 0 || slot >= VS_MAX_STREAMS) return;
     VideoStream *vs = &g_vs[slot];
     if (!vs->used) return;
@@ -582,13 +582,13 @@ void video_stream_close(int slot) {
     vs->used = 0;
 }
 
-int video_stream_state(int slot) {
+int sentinel_video_state(int slot) {
     if (slot < 0 || slot >= VS_MAX_STREAMS) return VS_ST_IDLE;
     return g_vs[slot].state;
 }
 
 
-int video_stream_poll(int slot) {
+int sentinel_video_poll(int slot) {
     if (slot < 0 || slot >= VS_MAX_STREAMS) return 0;
     VideoStream *vs = &g_vs[slot];
     if (!vs->used) return 0;
@@ -621,7 +621,7 @@ int video_stream_poll(int slot) {
     return uploaded;
 }
 
-Texture2D video_stream_texture(int slot) {
+Texture2D sentinel_video_texture(int slot) {
     Texture2D none = {0};
     if (slot < 0 || slot >= VS_MAX_STREAMS) return none;
     VideoStream *vs = &g_vs[slot];
@@ -630,7 +630,7 @@ Texture2D video_stream_texture(int slot) {
 }
 
 
-int video_stream_snapshot(int slot, const char *path) {
+int sentinel_video_snapshot(int slot, const char *path) {
     if (slot < 0 || slot >= VS_MAX_STREAMS || !path || !path[0]) return -1;
     VideoStream *vs = &g_vs[slot];
     if (!vs->used) return -1;
@@ -699,7 +699,7 @@ static pid_t vs_record_spawn(const char *url, const char *pattern, int seg, int 
     _exit(127);
 }
 
-int video_stream_record_start(int slot, const char *pattern, int segment_sec) {
+int sentinel_video_record_start(int slot, const char *pattern, int segment_sec) {
     if (slot < 0 || slot >= VS_MAX_STREAMS || !pattern || !pattern[0]) return -1;
     VideoStream *vs = &g_vs[slot];
     if (!vs->used || !vs->url[0]) return -1;
@@ -711,7 +711,7 @@ int video_stream_record_start(int slot, const char *pattern, int segment_sec) {
     return 0;
 }
 
-void video_stream_record_stop(int slot) {
+void sentinel_video_record_stop(int slot) {
     if (slot < 0 || slot >= VS_MAX_STREAMS) return;
     VideoStream *vs = &g_vs[slot];
     if (vs->record_pid > 0) {
@@ -722,7 +722,7 @@ void video_stream_record_stop(int slot) {
     vs->recording = 0;
 }
 
-int video_stream_recording(int slot) {
+int sentinel_video_recording(int slot) {
     if (slot < 0 || slot >= VS_MAX_STREAMS) return 0;
     VideoStream *vs = &g_vs[slot];
     if (vs->recording && vs->record_pid > 0) {
@@ -734,7 +734,7 @@ int video_stream_recording(int slot) {
     return vs->recording;
 }
 
-void video_stream_set_reconnect(int slot, int enable) {
+void sentinel_video_set_reconnect(int slot, int enable) {
     if (slot < 0 || slot >= VS_MAX_STREAMS) return;
     g_vs[slot].auto_reconnect = enable ? 1 : 0;
 }

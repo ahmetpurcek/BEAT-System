@@ -19,10 +19,10 @@
 #include "site_block.h"
 #include "raylib.h"
 #include "utils.h"
-#include "camera_discovery.h"
-#include "camera_access.h"
-#include "camera_vuln.h"
-#include "video_stream.h"
+#include "sentinel_discovery.h"
+#include "sentinel_access.h"
+#include "sentinel_vuln.h"
+#include "sentinel_video.h"
 #include "sentinel.h"
 
 #define RAYGUI_IMPLEMENTATION
@@ -591,9 +591,9 @@ static int  gc_find(const char *ip) {
 }
 static void gc_close_stream(GcEntry *e) {
   if (e->stream_slot >= 0) {
-    if (video_stream_recording(e->stream_slot))
-      video_stream_record_stop(e->stream_slot);
-    video_stream_close(e->stream_slot);
+    if (sentinel_video_recording(e->stream_slot))
+      sentinel_video_record_stop(e->stream_slot);
+    sentinel_video_close(e->stream_slot);
     e->stream_slot = -1;
     e->recording = 0;
   }
@@ -624,7 +624,7 @@ static void gc_clear_all(void) {
 static void gc_merge_discovery(void) {
   CameraScanResults res;
   memset(&res, 0, sizeof(res));
-  camera_discovery_get_results(&res);
+  sentinel_discovery_get_results(&res);
   g_cam_scan_running = res.is_scanning;
   if (res.count <= 0) return;
   for (int i = 0; i < res.count; i++) {
@@ -649,25 +649,25 @@ static void gc_merge_discovery(void) {
     if (e->state == GC_DISCOVERED && c->mac[0] && !e->note[0])
       snprintf(e->note, sizeof(e->note), "güven: %d%%", c->confidence);
     char base[CAM_URL_LEN];
-    camera_discovery_rtsp_url(c, base, sizeof(base));
+    sentinel_discovery_rtsp_url(c, base, sizeof(base));
     if (base[0]) snprintf(e->base_url, sizeof(e->base_url), "%s", base);
   }
 }
 
 /* Kamera aksiyon fonksiyonları */
 static void gc_do_scan(void) {
-  if (camera_discovery_is_scanning()) { camera_discovery_cancel(); return; }
+  if (sentinel_discovery_is_scanning()) { sentinel_discovery_cancel(); return; }
   if (g_cam_target[0])
     snprintf(g_cam_msg, sizeof(g_cam_msg), "Kamera keşfi başlatıldı: %s", g_cam_target);
   else
     snprintf(g_cam_msg, sizeof(g_cam_msg), "Kamera keşfi başlatıldı (yerel ağ)...");
-  camera_discovery_start_async(g_cam_target[0] ? g_cam_target : NULL);
+  sentinel_discovery_start_async(g_cam_target[0] ? g_cam_target : NULL);
   g_cam_scan_running = 1;
 }
 static void gc_do_access(GcEntry *e) {
-  camera_access_set_context(e->ip, e->http_port, e->vendor);
+  sentinel_access_set_context(e->ip, e->http_port, e->vendor);
   int port = e->rtsp_port > 0 ? e->rtsp_port : 554;
-  if (camera_access_start(e->ip, port, e->base_url, e->auth_required, e->realm) == 0) {
+  if (sentinel_access_start(e->ip, port, e->base_url, e->auth_required, e->realm) == 0) {
     e->state = GC_TRYING;
     snprintf(e->note, sizeof(e->note), "otonom erişim başlatıldı...");
     snprintf(g_cam_msg, sizeof(g_cam_msg), "%s için erişim denemesi başlatıldı.", e->ip);
@@ -680,9 +680,9 @@ static void gc_do_manual(GcEntry *e) {
     snprintf(g_cam_msg, sizeof(g_cam_msg), "Kullanıcı/parola boş.");
     return;
   }
-  camera_access_set_context(e->ip, e->http_port, e->vendor);
+  sentinel_access_set_context(e->ip, e->http_port, e->vendor);
   snprintf(e->note, sizeof(e->note), "elle: %s/%.16s", g_cam_muser, g_cam_mpass);
-  if (camera_access_try_credentials(e->ip, g_cam_muser, g_cam_mpass) == 0) {
+  if (sentinel_access_try_credentials(e->ip, g_cam_muser, g_cam_mpass) == 0) {
     e->state = GC_TRYING;
     snprintf(g_cam_msg, sizeof(g_cam_msg), "%s için elle kimlik denemesi.", e->ip);
   } else {
@@ -691,7 +691,7 @@ static void gc_do_manual(GcEntry *e) {
 }
 static void gc_do_watch(GcEntry *e) {
   if (e->stream_slot >= 0) return;
-  if (!video_stream_ffmpeg_available()) {
+  if (!sentinel_video_ffmpeg_available()) {
     snprintf(e->note, sizeof(e->note), "ffmpeg yok - izleme devre dışı");
     snprintf(g_cam_msg, sizeof(g_cam_msg), "ffmpeg bulunamadı; izleme yapılamaz.");
     return;
@@ -700,9 +700,9 @@ static void gc_do_watch(GcEntry *e) {
     snprintf(g_cam_msg, sizeof(g_cam_msg), "Önce erişin (found_url yok).");
     return;
   }
-  int slot = video_stream_open(e->found_url, 0, 0, VS_DECODE_SOFT, 1);
+  int slot = sentinel_video_open(e->found_url, 0, 0, VS_DECODE_SOFT, 1);
   if (slot < 0) { snprintf(e->note, sizeof(e->note), "akış açılamadı"); return; }
-  video_stream_set_reconnect(slot, 1);
+  sentinel_video_set_reconnect(slot, 1);
   e->stream_slot = slot;
   e->state = GC_STREAMING;
   snprintf(g_cam_msg, sizeof(g_cam_msg), "%s izleniyor: %s", e->ip, e->found_url);
@@ -712,8 +712,8 @@ static void gc_do_snapshot(GcEntry *e) {
   snprintf(path, sizeof(path), GC_SNAP_DIR "/cam_%s.png", e->ip);
   mkdir(GC_SNAP_DIR, 0755);
   int rc = -1;
-  if (e->stream_slot >= 0) rc = video_stream_snapshot(e->stream_slot, path);
-  if (rc != 0) rc = camera_access_snapshot(e->ip, path);
+  if (e->stream_slot >= 0) rc = sentinel_video_snapshot(e->stream_slot, path);
+  if (rc != 0) rc = sentinel_access_snapshot(e->ip, path);
   if (rc == 0)
     snprintf(g_cam_msg, sizeof(g_cam_msg), "Anlık görüntü kaydedildi: %.150s", path);
   else
@@ -724,15 +724,15 @@ static void gc_do_record(GcEntry *e) {
     snprintf(g_cam_msg, sizeof(g_cam_msg), "Kayıt için önce izleyin.");
     return;
   }
-  if (video_stream_recording(e->stream_slot)) {
-    video_stream_record_stop(e->stream_slot);
+  if (sentinel_video_recording(e->stream_slot)) {
+    sentinel_video_record_stop(e->stream_slot);
     e->recording = 0;
     snprintf(g_cam_msg, sizeof(g_cam_msg), "Kayıt durduruldu.");
   } else {
     char pat[300];
     mkdir(GC_SNAP_DIR, 0755);
     snprintf(pat, sizeof(pat), GC_SNAP_DIR "/rec_%s_%%03d.mp4", e->ip);
-    if (video_stream_record_start(e->stream_slot, pat, 60) == 0) {
+    if (sentinel_video_record_start(e->stream_slot, pat, 60) == 0) {
       e->recording = 1;
       snprintf(g_cam_msg, sizeof(g_cam_msg), "Kayıt başladı (%.150s).", pat);
     } else {
@@ -744,7 +744,7 @@ static void gc_do_fingerprint(GcEntry *e) {
   int hp = e->http_port > 0 ? e->http_port : 80;
   char vendor[64]={0}, model[64]={0}, fw[64]={0}, serial[64]={0};
   snprintf(g_cam_msg, sizeof(g_cam_msg), "Parmak izi sorgulanıyor (%s)...", e->ip);
-  int n = camera_vuln_fingerprint_http(e->ip, hp, 0, vendor, sizeof(vendor),
+  int n = sentinel_vuln_fingerprint_http(e->ip, hp, 0, vendor, sizeof(vendor),
                                        model, sizeof(model), fw, sizeof(fw),
                                        serial, sizeof(serial));
   if (vendor[0] && !e->vendor[0]) snprintf(e->vendor, sizeof(e->vendor), "%s", vendor);
@@ -777,7 +777,7 @@ static void gc_do_vuln(GcEntry *e) {
   int hp = e->http_port > 0 ? e->http_port : 80;
   char detail[CA_ERR_LEN] = {0};
   snprintf(g_cam_msg, sizeof(g_cam_msg), "Zafiyet sondaları (%s)...", e->ip);
-  unsigned m = camera_vuln_probe_authbypass(e->ip, hp, 0,
+  unsigned m = sentinel_vuln_probe_authbypass(e->ip, hp, 0,
                                             e->vendor[0] ? e->vendor : NULL,
                                             detail, sizeof(detail));
   e->vuln_mask = m;
@@ -795,7 +795,7 @@ static void gc_update_from_jobs(void) {
   for (int i = 0; i < g_cam_n; i++) {
     GcEntry *e = &g_cam[i];
     CameraAccessJob job; memset(&job, 0, sizeof(job));
-    if (!camera_access_get(e->ip, &job)) continue;
+    if (!sentinel_access_get(e->ip, &job)) continue;
     e->tried = job.tried; e->total = job.total;
     e->vuln_mask = job.vuln_mask;
     if (job.vuln_detail[0]) snprintf(e->note,sizeof(e->note),"%s",job.vuln_detail);
@@ -823,15 +823,15 @@ static void gc_poll_streams(void) {
   for (int i = 0; i < g_cam_n; i++) {
     GcEntry *e = &g_cam[i];
     if (e->stream_slot < 0) continue;
-    video_stream_poll(e->stream_slot);
-    int st = video_stream_state(e->stream_slot);
+    sentinel_video_poll(e->stream_slot);
+    int st = sentinel_video_state(e->stream_slot);
     if (st == VS_ST_ERROR) {
       snprintf(e->note, sizeof(e->note), "akış hata/kesildi");
       e->state = GC_ACCESSED;
     } else if (st == VS_ST_PLAYING) {
       e->state = GC_STREAMING;
     }
-    if (e->recording && !video_stream_recording(e->stream_slot))
+    if (e->recording && !sentinel_video_recording(e->stream_slot))
       e->recording = 0;
   }
 }
@@ -839,9 +839,9 @@ static void gc_poll_streams(void) {
 /* Kamera modülü public yaşam döngüsü (gui_init/cleanup/draw'dan çağrılır) */
 void gui_camera_init(void) {
   if (g_cam_ready) return;
-  camera_discovery_init();
-  camera_access_init();
-  video_stream_system_init();
+  sentinel_discovery_init();
+  sentinel_access_init();
+  sentinel_video_system_init();
   mkdir(GC_SNAP_DIR, 0755);
   g_cam_last_sync = GetTime();
   g_cam_ready = 1;
@@ -886,9 +886,9 @@ void gui_camera_init(void) {
 void gui_camera_cleanup(void) {
   if (!g_cam_ready) return;
   for (int i = 0; i < g_cam_n; i++) gc_close_stream(&g_cam[i]);
-  video_stream_system_shutdown();
-  camera_access_shutdown();
-  camera_discovery_cleanup();
+  sentinel_video_system_shutdown();
+  sentinel_access_shutdown();
+  sentinel_discovery_cleanup();
   g_cam_ready = 0;
 }
 void gui_camera_tick(void) {
@@ -915,7 +915,7 @@ void gui_camera_draw_list_panel(int rx, int ry, int rw, int rh) {
   int bw = (rw - 24) / 2;
   Rectangle b_scan  = {(float)(rx+10), (float)(ry+30), (float)bw, 20};
   Rectangle b_clear = {(float)(rx+10+bw+4), (float)(ry+30), (float)bw, 20};
-  if (draw_cam_btn(b_scan, camera_discovery_is_scanning() ? "İPTAL" : "KAMERA BUL",
+  if (draw_cam_btn(b_scan, sentinel_discovery_is_scanning() ? "İPTAL" : "KAMERA BUL",
                    COLOR_GREEN, 1))
     gc_do_scan();
   if (draw_cam_btn(b_clear, "BOŞALT", COLOR_RED, g_cam_n > 0)) gc_clear_all();
@@ -926,7 +926,7 @@ void gui_camera_draw_list_panel(int rx, int ry, int rw, int rh) {
   int list_h = rh - (top - ry) - 22;
   {
     CameraScanResults res; memset(&res, 0, sizeof(res));
-    camera_discovery_get_results(&res);
+    sentinel_discovery_get_results(&res);
     char line[200];
     if (res.is_scanning)
       snprintf(line,sizeof(line),"%s  %d%%",res.phase[0]?res.phase:"taranıyor",res.progress);
@@ -4717,7 +4717,7 @@ static void sn_draw_cam_detail(int rx, int ry, int rw, int rh) {
   Rectangle r1 = {(float)x, (float)by, (float)btnw, (float)bh};
   Rectangle r2 = {(float)(x + btnw + gap), (float)by, (float)btnw, (float)bh};
   Rectangle r3 = {(float)(x + (btnw + gap) * 2), (float)by, (float)btnw, (float)bh};
-  if (draw_cam_btn(r1, "OTONOM ERİŞ", COLOR_AMBER, !camera_access_busy(e->ip)))
+  if (draw_cam_btn(r1, "OTONOM ERİŞ", COLOR_AMBER, !sentinel_access_busy(e->ip)))
     gc_do_access(e);
   if (draw_cam_btn(r2, "ZAFİYET SONDASI", COLOR_RED, 1))
     gc_do_vuln(e);
@@ -4817,7 +4817,7 @@ static void sn_draw_watch(int W, int py, int panel_h) {
     DrawRectangleRoundedLinesEx(vid, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 160));
 
     if (e->stream_slot >= 0) {
-      Texture2D tex = video_stream_texture(e->stream_slot);
+      Texture2D tex = sentinel_video_texture(e->stream_slot);
       if (tex.id > 0) {
         Rectangle src = {0, 0, (float)tex.width, (float)tex.height};
         DrawTexturePro(tex, src, vid, (Vector2){0, 0}, 0.0f, WHITE);

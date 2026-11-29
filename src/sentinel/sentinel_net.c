@@ -1,7 +1,7 @@
 /*
- * cam_net.c — Kamera modulu paylasilan ag + kripto altyapisi (uygulama)
+ * sentinel_net.c — Kamera modulu paylasilan ag + kripto altyapisi (uygulama)
  */
-#include "cam_net.h"
+#include "sentinel_net.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,7 +71,7 @@ static int cam_tcp_connect(const char *ip, int port, int timeout_ms) {
     return fd;
 }
 
-int cam_conn_open(CamConn *c, const char *ip, int port, int timeout_ms, int tls) {
+int sentinel_net_conn_open(CamConn *c, const char *ip, int port, int timeout_ms, int tls) {
     if (!c) return -1;
     c->fd = -1; c->ssl = NULL; c->is_tls = 0;
     int fd = cam_tcp_connect(ip, port, timeout_ms);
@@ -101,7 +101,7 @@ int cam_conn_open(CamConn *c, const char *ip, int port, int timeout_ms, int tls)
     return 0;
 }
 
-int cam_conn_write(CamConn *c, const void *buf, int len, int timeout_ms) {
+int sentinel_net_conn_write(CamConn *c, const void *buf, int len, int timeout_ms) {
     if (!c || c->fd < 0) return -1;
 #ifdef HAVE_OPENSSL
     if (c->is_tls) {
@@ -135,7 +135,7 @@ int cam_conn_write(CamConn *c, const void *buf, int len, int timeout_ms) {
     return sent;
 }
 
-int cam_conn_read(CamConn *c, void *buf, int len, int timeout_ms) {
+int sentinel_net_conn_read(CamConn *c, void *buf, int len, int timeout_ms) {
     if (!c || c->fd < 0) return -1;
 #ifdef HAVE_OPENSSL
     if (c->is_tls) {
@@ -159,7 +159,7 @@ int cam_conn_read(CamConn *c, void *buf, int len, int timeout_ms) {
     return n < 0 ? 0 : n;
 }
 
-void cam_conn_close(CamConn *c) {
+void sentinel_net_conn_close(CamConn *c) {
     if (!c) return;
 #ifdef HAVE_OPENSSL
     if (c->is_tls && c->ssl) {
@@ -178,7 +178,7 @@ void cam_conn_close(CamConn *c) {
 /* =====================================================================
  * Base64
  * ===================================================================== */
-void cam_b64_encode(const unsigned char *in, int len, char *out, int outlen) {
+void sentinel_net_b64_encode(const unsigned char *in, int len, char *out, int outlen) {
     static const char *t =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     int i = 0, o = 0;
@@ -240,7 +240,7 @@ static void md5_block(cam_md5_ctx *ctx, const unsigned char *p) {
     ctx->h[0] += a; ctx->h[1] += b; ctx->h[2] += c; ctx->h[3] += d;
 }
 
-void cam_md5(const unsigned char *in, size_t len, unsigned char out[16]) {
+void sentinel_net_md5(const unsigned char *in, size_t len, unsigned char out[16]) {
     cam_md5_ctx ctx;
     ctx.h[0]=0x67452301; ctx.h[1]=0xefcdab89; ctx.h[2]=0x98badcfe; ctx.h[3]=0x10325476;
     ctx.len = 0; ctx.bl = 0;
@@ -268,9 +268,9 @@ static void hex32(const unsigned char *in, int n, char *out) {
     for (int i = 0; i < n; i++) { out[i*2] = h[in[i] >> 4]; out[i*2+1] = h[in[i] & 15]; }
     out[n*2] = '\0';
 }
-void cam_md5_hex(const void *in, size_t len, char out[33]) {
+void sentinel_net_md5_hex(const void *in, size_t len, char out[33]) {
     unsigned char d[16];
-    cam_md5((const unsigned char *)in, len, d);
+    sentinel_net_md5((const unsigned char *)in, len, d);
     hex32(d, 16, out);
 }
 
@@ -299,7 +299,7 @@ static void sha1_block(cam_sha1_ctx *ctx, const unsigned char *p) {
     ctx->h[0]+=a; ctx->h[1]+=b; ctx->h[2]+=c; ctx->h[3]+=d; ctx->h[4]+=e;
 }
 
-void cam_sha1(const unsigned char *in, size_t len, unsigned char out[20]) {
+void sentinel_net_sha1(const unsigned char *in, size_t len, unsigned char out[20]) {
     cam_sha1_ctx ctx;
     ctx.h[0]=0x67452301; ctx.h[1]=0xEFCDAB89; ctx.h[2]=0x98BADCFE; ctx.h[3]=0x10325476; ctx.h[4]=0xC3D2E1F0;
     ctx.len = 0; ctx.bl = 0;
@@ -322,14 +322,14 @@ void cam_sha1(const unsigned char *in, size_t len, unsigned char out[20]) {
     }
 }
 
-void cam_sha1_b64(const void *in, size_t len, char *out, int outlen) {
+void sentinel_net_sha1_b64(const void *in, size_t len, char *out, int outlen) {
     unsigned char d[20];
-    cam_sha1((const unsigned char *)in, len, d);
-    cam_b64_encode(d, 20, out, outlen);
+    sentinel_net_sha1((const unsigned char *)in, len, d);
+    sentinel_net_b64_encode(d, 20, out, outlen);
 }
 
 
-void cam_make_nonce(char *out, int outlen) {
+void sentinel_net_make_nonce(char *out, int outlen) {
     unsigned char rnd[16];
     int got = 0;
     FILE *fp = fopen("/dev/urandom", "rb");
@@ -392,7 +392,7 @@ static int read_response(CamConn *c, char *body, int bodylen, CamHttpResp *resp)
     /* Basliklari topla */
     while (total < (int)sizeof(raw) - 1) {
         char tmp[4096];
-        int n = cam_conn_read(c, tmp, sizeof(tmp), idle_ms);
+        int n = sentinel_net_conn_read(c, tmp, sizeof(tmp), idle_ms);
         if (n <= 0) break;
         if (total + n > (int)sizeof(raw) - 1) n = (int)sizeof(raw) - 1 - total;
         memcpy(raw + total, tmp, n);
@@ -446,7 +446,7 @@ static int read_response(CamConn *c, char *body, int bodylen, CamHttpResp *resp)
         }
         if (cl > 0 && bn < cl && bn < bodylen - 1) {
             while (bn < (int)cl && bn < bodylen - 1) {
-                int n = cam_conn_read(c, body + bn, bodylen - 1 - bn, idle_ms);
+                int n = sentinel_net_conn_read(c, body + bn, bodylen - 1 - bn, idle_ms);
                 if (n <= 0) break;
                 bn += n;
             }
@@ -456,7 +456,7 @@ static int read_response(CamConn *c, char *body, int bodylen, CamHttpResp *resp)
     return 0;
 }
 
-int cam_http_request(const char *ip, int port, int tls,
+int sentinel_net_http_request(const char *ip, int port, int tls,
                      const char *method, const char *path,
                      const char *host_header, const char *extra_headers,
                      int timeout_ms, char *body, int bodylen, CamHttpResp *resp) {
@@ -464,7 +464,7 @@ int cam_http_request(const char *ip, int port, int tls,
     if (resp) memset(resp, 0, sizeof(*resp));
 
     CamConn c;
-    if (cam_conn_open(&c, ip, port, timeout_ms, tls) != 0) return -1;
+    if (sentinel_net_conn_open(&c, ip, port, timeout_ms, tls) != 0) return -1;
 
     char req[2048];
     int host_port = (tls && port == 443) || (!tls && port == 80) ? 0 : 1;
@@ -484,16 +484,16 @@ int cam_http_request(const char *ip, int port, int tls,
              method ? method : "GET", (path && path[0]) ? path : "/",
              hostbuf, extra_headers ? extra_headers : "");
 
-    if (cam_conn_write(&c, req, (int)strlen(req), timeout_ms) <= 0) {
-        cam_conn_close(&c);
+    if (sentinel_net_conn_write(&c, req, (int)strlen(req), timeout_ms) <= 0) {
+        sentinel_net_conn_close(&c);
         return -1;
     }
     int r = read_response(&c, body, bodylen, resp);
-    cam_conn_close(&c);
+    sentinel_net_conn_close(&c);
     return r;
 }
 
-int cam_wwwauth_is_digest(const char *www_auth) {
+int sentinel_net_wwwauth_is_digest(const char *www_auth) {
     return www_auth && strcasestr(www_auth, "digest") != NULL;
 }
 
@@ -524,7 +524,7 @@ static void digest_param(const char *hdr, const char *key, char *out, int outlen
     }
 }
 
-void cam_http_digest_header(const char *user, const char *pass,
+void sentinel_net_http_digest_header(const char *user, const char *pass,
                             const char *www_auth,
                             const char *method, const char *uri,
                             char *out, int outlen) {
@@ -536,18 +536,18 @@ void cam_http_digest_header(const char *user, const char *pass,
     digest_param(www_auth, "algorithm", algorithm, sizeof(algorithm));
 
     char ha1[33], ha2[33], nc[16], cnonce[40];
-    cam_make_nonce(cnonce, 24);
+    sentinel_net_make_nonce(cnonce, 24);
     snprintf(nc, sizeof(nc), "00000001");
 
     {
         char buf[512];
         snprintf(buf, sizeof(buf), "%s:%s:%s", user ? user : "", realm, pass ? pass : "");
-        cam_md5_hex(buf, strlen(buf), ha1);
+        sentinel_net_md5_hex(buf, strlen(buf), ha1);
     }
     {
         char buf[512];
         snprintf(buf, sizeof(buf), "%s:%s", method ? method : "GET", uri ? uri : "/");
-        cam_md5_hex(buf, strlen(buf), ha2);
+        sentinel_net_md5_hex(buf, strlen(buf), ha2);
     }
 
     char response[33];
@@ -555,7 +555,7 @@ void cam_http_digest_header(const char *user, const char *pass,
         char buf[1024];
         snprintf(buf, sizeof(buf), "%s:%s:%s:%s:%s:%s",
                  ha1, nonce, nc, cnonce, "auth", ha2);
-        cam_md5_hex(buf, strlen(buf), response);
+        sentinel_net_md5_hex(buf, strlen(buf), response);
         snprintf(out, outlen,
                  "Authorization: Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", "
                  "uri=\"%s\", qop=auth, nc=%s, cnonce=\"%s\", response=\"%s\"%s%s%s\r\n",
@@ -565,7 +565,7 @@ void cam_http_digest_header(const char *user, const char *pass,
     } else {
         char buf[1024];
         snprintf(buf, sizeof(buf), "%s:%s:%s", ha1, nonce, ha2);
-        cam_md5_hex(buf, strlen(buf), response);
+        sentinel_net_md5_hex(buf, strlen(buf), response);
         snprintf(out, outlen,
                  "Authorization: Digest username=\"%s\", realm=\"%s\", nonce=\"%s\", "
                  "uri=\"%s\", response=\"%s\"%s%s%s\r\n",

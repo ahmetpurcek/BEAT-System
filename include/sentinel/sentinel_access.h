@@ -1,5 +1,5 @@
 /*
- * camera_access.h — Kamera Erisim Motoru (Faz 3)
+ * sentinel_access.h — Kamera Erisim Motoru (Faz 3)
  *
  * Kesfedilen bir kameraya OTONOM olarak erisim saglar:
  *   1. RTSP yol kesfi (common paths, hizli DESCRIBE sondasi)
@@ -19,7 +19,7 @@
 #define CAMERA_ACCESS_H
 
 #include "platform.h"
-#include "camera_discovery.h"
+#include "sentinel_discovery.h"
 
 #define CA_MAX_JOBS       128
 #define CA_USER_LEN       64
@@ -71,32 +71,32 @@ typedef struct {
 } CameraAccessJob;
 
 /* Sistem yasam dongusu */
-void camera_access_init(void);
-void camera_access_shutdown(void);
+void sentinel_access_init(void);
+void sentinel_access_shutdown(void);
 
 /* Bir kamera icin otonom erisim baslatir (acik + varsayilan kimlikler).
  * ip: hedef; port: rtsp portu; base_url: "rtsp://ip:port/" veya tam URL;
  * auth_required/realm: kesiften. Doner: 0 = kuyruga alindi, -1 = hata. */
-int  camera_access_start(const char *ip, int port, const char *base_url,
+int  sentinel_access_start(const char *ip, int port, const char *base_url,
                          int auth_required, const char *realm);
 
 /* Elle kullanici/parola ile yeniden dene (once Basic, gerekirse ffmpeg/Digest).
  * Doner: 0 = kuyruga alindi, -1 = hata (is zaten calisiyorsa). */
-int  camera_access_try_credentials(const char *ip, const char *user,
+int  sentinel_access_try_credentials(const char *ip, const char *user,
                                    const char *pass);
 
 /* Isin anlik kopyasini alir. Doner: 1 = kayit var, 0 = yok. */
-int  camera_access_get(const char *ip, CameraAccessJob *out);
+int  sentinel_access_get(const char *ip, CameraAccessJob *out);
 
 /* Is kuyrukta/calisiyor mu? */
-int  camera_access_busy(const char *ip);
+int  sentinel_access_busy(const char *ip);
 
 /* Kesiften ek HTTP baglami ekler (bypass/ONVIF/snapshot icin). Additive;
- * camera_access_start'tan once ya da sonra cagrilabilir. */
-void camera_access_set_context(const char *ip, int http_port, const char *vendor);
+ * sentinel_access_start'tan once ya da sonra cagrilabilir. */
+void sentinel_access_set_context(const char *ip, int http_port, const char *vendor);
 
 /* Bulunan erisimle HTTP snapshot endpoint'inden tek kare JPEG/PNG cekmeyi dener.
  * Doner: 0 = kare yazildi, -1 = hata/erisim yok. */
-int  camera_access_snapshot(const char *ip, const char *out_path);
+int  sentinel_access_snapshot(const char *ip, const char *out_path);
 
 #endif /* CAMERA_ACCESS_H */

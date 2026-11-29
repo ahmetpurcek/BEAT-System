@@ -1,5 +1,5 @@
 /*
- * camera_discovery.c — Kamera Keşif Motoru Uygulaması
+ * sentinel_discovery.c — Kamera Keşif Motoru Uygulaması
  *
  * Pasif/aktif keşif hattı:
  *   ARP tablosu (MAC) -> hedef listesi -> paralel port taraması ->
@@ -9,9 +9,9 @@
  *
  * Harici bağımlılık yok: POSIX soketleri + standart C kütüphanesi.
  */
-#include "camera_discovery.h"
-#include "camera_vuln.h"
-#include "camera_access.h"
+#include "sentinel_discovery.h"
+#include "sentinel_vuln.h"
+#include "sentinel_access.h"
 #include "utils.h"
 
 #include <stdio.h>
@@ -50,7 +50,7 @@ static platform_thread_t  g_scan_thread;
 static volatile int       g_thread_running = 0;
 
 /* ========== Log ========== */
-void camera_discovery_log(const char *fmt, ...) {
+void sentinel_discovery_log(const char *fmt, ...) {
     platform_mutex_lock(&g_log_lock);
     char buf[256];
     char ts[16];
@@ -68,7 +68,7 @@ void camera_discovery_log(const char *fmt, ...) {
     platform_mutex_unlock(&g_log_lock);
 }
 
-int camera_discovery_get_log(char lines[][256], int max_lines) {
+int sentinel_discovery_get_log(char lines[][256], int max_lines) {
     platform_mutex_lock(&g_log_lock);
     int n = 0;
     int total = g_log_count;
@@ -151,7 +151,7 @@ static void mac_normalize(const char *in, char *out, int len) {
     }
 }
 
-int camera_discovery_oui_is_camera(const char *mac, char *vendor_out, int len) {
+int sentinel_discovery_oui_is_camera(const char *mac, char *vendor_out, int len) {
     if (vendor_out && len > 0) vendor_out[0] = '\0';
     if (!mac || !mac[0]) return 0;
     char norm[MAX_MAC_LEN];
@@ -308,7 +308,7 @@ static void gather_self_info(void) {
     platform_get_local_ip(iface, lip, sizeof(lip));
     platform_get_network_range(iface, lip, g_net_range, sizeof(g_net_range));
 
-    camera_discovery_log("Kendi ag: %s %s (gateway %s, %d yerel IP dislanacak)",
+    sentinel_discovery_log("Kendi ag: %s %s (gateway %s, %d yerel IP dislanacak)",
         g_net_range[0] ? g_net_range : "(?)", iface,
         g_gateway_ip[0] ? g_gateway_ip : "-", g_self_ip_count);
 }
@@ -1184,7 +1184,7 @@ static void probe_host(const char *ip) {
     int oui_cam = 0;
     if (mac) {
         strncpy(cam.mac, mac, MAX_MAC_LEN - 1);
-        oui_cam = camera_discovery_oui_is_camera(mac, cam.vendor, MAX_VENDOR_LEN);
+        oui_cam = sentinel_discovery_oui_is_camera(mac, cam.vendor, MAX_VENDOR_LEN);
     }
 
     int open_any = 0;
@@ -1305,7 +1305,7 @@ static void probe_host(const char *ip) {
         char subj[CAM_MODEL_LEN * 2] = {0};
         char istr[CAM_MODEL_LEN * 2] = {0};
         if (!tls_cert_probe(ip, port, subj, sizeof(subj), istr, sizeof(istr))) continue;
-        if (subj[0]) camera_discovery_log("TLS sertifikasi %s:%d - konu: %s", ip, port, subj);
+        if (subj[0]) sentinel_discovery_log("TLS sertifikasi %s:%d - konu: %s", ip, port, subj);
         if (cam.http_port == 0) cam.http_port = port;
         char man[CAM_MODEL_LEN] = {0};
         int thit = guess_manufacturer(subj, man, sizeof(man));
@@ -1323,7 +1323,7 @@ static void probe_host(const char *ip) {
     if (cam.http_port) {
         char ven[CAM_MODEL_LEN] = {0}, mdl[CAM_MODEL_LEN] = {0};
         char fw[128] = {0}, sn[128] = {0};
-        int fm = camera_vuln_fingerprint_http(ip, cam.http_port,
+        int fm = sentinel_vuln_fingerprint_http(ip, cam.http_port,
                      is_https_port(cam.http_port),
                      ven, sizeof(ven), mdl, sizeof(mdl),
                      fw, sizeof(fw), sn, sizeof(sn));
@@ -1394,12 +1394,12 @@ static void probe_host(const char *ip) {
     g_results.responded_hosts++;
     platform_mutex_unlock(&g_lock);
 
-    camera_discovery_log("Kamera adayi: %s (skor %d) [%s]", ip, cam.confidence, cam.evidence_text);
+    sentinel_discovery_log("Kamera adayi: %s (skor %d) [%s]", ip, cam.confidence, cam.evidence_text);
 
     /* Erişim motoruna HTTP bağlamını (bypass/ONVIF/snapshot için) bildir */
     {
         const char *vhint = cam.vendor[0] ? cam.vendor : cam.manufacturer;
-        camera_access_set_context(ip, cam.http_port, vhint);
+        sentinel_access_set_context(ip, cam.http_port, vhint);
     }
 
     append_camera(&cam);
@@ -1435,7 +1435,7 @@ static void *scan_worker(void *arg) {
 /* ========== Ana tarama ========== */
 static int do_scan(const char *cidr);
 
-int camera_discovery_scan(const char *cidr) {
+int sentinel_discovery_scan(const char *cidr) {
     return do_scan(cidr);
 }
 
@@ -1459,11 +1459,11 @@ static int do_scan(const char *cidr) {
     g_explicit_target = (cidr && cidr[0]) ? 1 : 0;
     gather_self_info();
     load_arp_table();
-    camera_discovery_log("ARP tablosu: %d kayit", arp_map_count);
+    sentinel_discovery_log("ARP tablosu: %d kayit", arp_map_count);
 
     int total = build_host_list(cidr, hosts, CAM_MAX_HOSTS, range, sizeof(range));
     if (total <= 0) {
-        camera_discovery_log("Gecersiz hedef: '%s'", cidr ? cidr : "(yerel)");
+        sentinel_discovery_log("Gecersiz hedef: '%s'", cidr ? cidr : "(yerel)");
         platform_mutex_lock(&g_lock);
         g_results.is_scanning = 0;
         g_results.scan_complete = 1;
@@ -1476,7 +1476,7 @@ static int do_scan(const char *cidr) {
     strncpy(g_results.target, range, sizeof(g_results.target) - 1);
     strncpy(g_results.phase, "Port + servis taramasi", sizeof(g_results.phase) - 1);
     platform_mutex_unlock(&g_lock);
-    camera_discovery_log("Tarama hedefi: %s (%d host)", range, total);
+    sentinel_discovery_log("Tarama hedefi: %s (%d host)", range, total);
 
     /* Aktif ARP/MAC supurme: OUI bilgisini port taramasindan once topla */
     platform_mutex_lock(&g_lock);
@@ -1492,7 +1492,7 @@ static int do_scan(const char *cidr) {
         platform_mutex_unlock(&g_lock);
         int extra = ssdp_mdns_discover(hosts, &total, CAM_MAX_HOSTS);
         if (extra > 0) {
-            camera_discovery_log("SSDP/mDNS: %d ek host bulundu (toplam %d)", extra, total);
+            sentinel_discovery_log("SSDP/mDNS: %d ek host bulundu (toplam %d)", extra, total);
             platform_mutex_lock(&g_lock);
             g_results.total_hosts = total;
             platform_mutex_unlock(&g_lock);
@@ -1526,7 +1526,7 @@ static int do_scan(const char *cidr) {
         platform_mutex_unlock(&g_lock);
         OnvifHit hits[64];
         int nh = ws_discovery_gather(hits, 64, 2500);
-        camera_discovery_log("ONVIF WS-Discovery: %d yanit", nh);
+        sentinel_discovery_log("ONVIF WS-Discovery: %d yanit", nh);
         for (int i = 0; i < nh; i++) {
             platform_mutex_lock(&g_lock);
             int at = -1;
@@ -1550,7 +1550,7 @@ static int do_scan(const char *cidr) {
                 memset(&c, 0, sizeof(c));
                 strncpy(c.ip, hits[i].ip, MAX_IP_LEN - 1);
                 const char *m = arp_lookup(hits[i].ip);
-                if (m) { strncpy(c.mac, m, MAX_MAC_LEN - 1); camera_discovery_oui_is_camera(m, c.vendor, MAX_VENDOR_LEN); }
+                if (m) { strncpy(c.mac, m, MAX_MAC_LEN - 1); sentinel_discovery_oui_is_camera(m, c.vendor, MAX_VENDOR_LEN); }
                 strncpy(c.manufacturer, hits[i].manufacturer, CAM_MODEL_LEN - 1);
                 strncpy(c.model, hits[i].model, CAM_MODEL_LEN - 1);
                 strncpy(c.onvif_xaddr, hits[i].xaddr, CAM_URL_LEN - 1);
@@ -1559,8 +1559,8 @@ static int do_scan(const char *cidr) {
                 c.confidence = 50;
                 strncpy(c.evidence_text, "onvif", CAM_EVIDENCE_LEN - 1);
                 c.discovered_at = time(NULL);
-                camera_discovery_log("ONVIF cihazi: %s (%s %s)", c.ip, c.manufacturer, c.model);
-                camera_access_set_context(c.ip, 0, c.manufacturer[0] ? c.manufacturer : c.vendor);
+                sentinel_discovery_log("ONVIF cihazi: %s (%s %s)", c.ip, c.manufacturer, c.model);
+                sentinel_access_set_context(c.ip, 0, c.manufacturer[0] ? c.manufacturer : c.vendor);
                 append_camera(&c);
             }
         }
@@ -1575,7 +1575,7 @@ static int do_scan(const char *cidr) {
     strncpy(g_results.phase, "Tamamlandi", sizeof(g_results.phase) - 1);
     platform_mutex_unlock(&g_lock);
 
-    camera_discovery_log("Tarama bitti: %d kamera, %d yanitli host", count, g_results.responded_hosts);
+    sentinel_discovery_log("Tarama bitti: %d kamera, %d yanitli host", count, g_results.responded_hosts);
     return count;
 }
 
@@ -1588,8 +1588,8 @@ static void *async_thread(void *arg) {
     return NULL;
 }
 
-void camera_discovery_start_async(const char *cidr) {
-    if (g_thread_running || g_results.is_scanning) { camera_discovery_log("Tarama zaten calisiyor"); return; }
+void sentinel_discovery_start_async(const char *cidr) {
+    if (g_thread_running || g_results.is_scanning) { sentinel_discovery_log("Tarama zaten calisiyor"); return; }
     if (cidr && cidr[0]) strncpy(g_async_target, cidr, sizeof(g_async_target) - 1);
     else g_async_target[0] = '\0';
     g_thread_running = 1;
@@ -1597,28 +1597,28 @@ void camera_discovery_start_async(const char *cidr) {
         platform_thread_detach(g_scan_thread);
     } else {
         g_thread_running = 0;
-        camera_discovery_log("Tarama thread'i baslatilamadi");
+        sentinel_discovery_log("Tarama thread'i baslatilamadi");
     }
 }
 
-void camera_discovery_cancel(void) {
+void sentinel_discovery_cancel(void) {
     g_cancel = 1;
-    camera_discovery_log("Tarama iptal istendi");
+    sentinel_discovery_log("Tarama iptal istendi");
 }
 
-int camera_discovery_is_scanning(void) {
+int sentinel_discovery_is_scanning(void) {
     return g_results.is_scanning;
 }
 
 /* ========== Sonuç alma ========== */
-void camera_discovery_get_results(CameraScanResults *out) {
+void sentinel_discovery_get_results(CameraScanResults *out) {
     if (!out) return;
     platform_mutex_lock(&g_lock);
     memcpy(out, &g_results, sizeof(CameraScanResults));
     platform_mutex_unlock(&g_lock);
 }
 
-int camera_discovery_get_cameras(CameraDevice *out, int max_count) {
+int sentinel_discovery_get_cameras(CameraDevice *out, int max_count) {
     if (!out || max_count <= 0) return 0;
     platform_mutex_lock(&g_lock);
     int n = g_results.count;
@@ -1629,7 +1629,7 @@ int camera_discovery_get_cameras(CameraDevice *out, int max_count) {
 }
 
 /* ========== Yardımcılar ========== */
-const char *camera_discovery_rtsp_url(const CameraDevice *cam, char *buf, int len) {
+const char *sentinel_discovery_rtsp_url(const CameraDevice *cam, char *buf, int len) {
     if (cam->rtsp_url[0]) { strncpy(buf, cam->rtsp_url, len - 1); buf[len-1] = '\0'; return buf; }
     int port = cam->rtsp_port ? cam->rtsp_port : 554;
     snprintf(buf, len, "rtsp://%s:%d/", cam->ip, port);
@@ -1647,7 +1647,7 @@ static const char *k_common_rtsp_paths[] = {
     NULL
 };
 
-const char *const *camera_discovery_common_rtsp_paths(int *count_out) {
+const char *const *sentinel_discovery_common_rtsp_paths(int *count_out) {
     int n = 0;
     while (k_common_rtsp_paths[n]) n++;
     if (count_out) *count_out = n;
@@ -1655,17 +1655,17 @@ const char *const *camera_discovery_common_rtsp_paths(int *count_out) {
 }
 
 /* ========== Yaşam döngüsü ========== */
-void camera_discovery_init(void) {
+void sentinel_discovery_init(void) {
     if (g_initialized) return;
     memset(&g_results, 0, sizeof(g_results));
     memset(g_log, 0, sizeof(g_log));
     platform_mutex_init(&g_lock);
     platform_mutex_init(&g_log_lock);
     g_initialized = 1;
-    camera_discovery_log("Kamera kesif motoru hazir");
+    sentinel_discovery_log("Kamera kesif motoru hazir");
 }
 
-void camera_discovery_cleanup(void) {
+void sentinel_discovery_cleanup(void) {
     g_cancel = 1;
     platform_sleep_ms(200);
     platform_mutex_destroy(&g_lock);

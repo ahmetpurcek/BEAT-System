@@ -20,7 +20,7 @@
  * kirpilmis halde tutar.
  */
 #include "sentinel.h"
-#include "cam_net.h"
+#include "sentinel_net.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -291,7 +291,7 @@ static void expand_tmpl(const char *tmpl, const char *val, FzCtx *c,
 
 /* ==================== Transport ==================== */
 
-/* Tek istek: HTTP seed'leri cam_http_request, digerleri ham soket.
+/* Tek istek: HTTP seed'leri sentinel_net_http_request, digerleri ham soket.
  * Doner: 1 yanit alindi, 0 yanit yok, -1 baglanti kurulamadi. */
 static int fz_send(SnTarget *t, const FzSeed *s, const char *req,
                    char *resp, int rlen) {
@@ -308,7 +308,7 @@ static int fz_send(SnTarget *t, const FzSeed *s, const char *req,
     else
         port = t->rtsp_port;
     if (port <= 0) return -1;
-    if (cam_conn_open(&c, t->ip, port, FZ_TIMEOUT_MS, 0) != 0) return -1;
+    if (sentinel_net_conn_open(&c, t->ip, port, FZ_TIMEOUT_MS, 0) != 0) return -1;
 
     char full[FZ_BODY_MAX + 512];
     if (strcmp(s->proto, "onvif") == 0) {
@@ -321,9 +321,9 @@ static int fz_send(SnTarget *t, const FzSeed *s, const char *req,
         snprintf(full, sizeof(full), "%s", req);
     }
 
-    cam_conn_write(&c, full, (int)strlen(full), FZ_TIMEOUT_MS);
-    int n = cam_conn_read(&c, resp, rlen - 1, FZ_TIMEOUT_MS);
-    cam_conn_close(&c);
+    sentinel_net_conn_write(&c, full, (int)strlen(full), FZ_TIMEOUT_MS);
+    int n = sentinel_net_conn_read(&c, resp, rlen - 1, FZ_TIMEOUT_MS);
+    sentinel_net_conn_close(&c);
     if (n <= 0) return 0;
     resp[n] = '\0';
     return 1;
@@ -337,7 +337,7 @@ static int fz_alive(SnTarget *t) {
         memset(&c, 0, sizeof(c));
         int port = t->http_port > 0 ? t->http_port : 80;
         if (t->rtsp_port > 0) port = t->rtsp_port;
-        if (cam_conn_open(&c, t->ip, port, FZ_TIMEOUT_MS, 0) != 0) {
+        if (sentinel_net_conn_open(&c, t->ip, port, FZ_TIMEOUT_MS, 0) != 0) {
             struct timespec ts = { 1, 0 };
             nanosleep(&ts, NULL);
             continue;
@@ -345,9 +345,9 @@ static int fz_alive(SnTarget *t) {
         const char *probe = t->rtsp_port > 0
             ? "OPTIONS rtsp://x/ RTSP/1.0\r\nCSeq: 1\r\n\r\n"
             : "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-        cam_conn_write(&c, probe, (int)strlen(probe), FZ_TIMEOUT_MS);
-        int n = cam_conn_read(&c, resp, sizeof(resp) - 1, FZ_TIMEOUT_MS);
-        cam_conn_close(&c);
+        sentinel_net_conn_write(&c, probe, (int)strlen(probe), FZ_TIMEOUT_MS);
+        int n = sentinel_net_conn_read(&c, resp, sizeof(resp) - 1, FZ_TIMEOUT_MS);
+        sentinel_net_conn_close(&c);
         if (n > 0) return 1;
         struct timespec ts = { 1, 0 };
         nanosleep(&ts, NULL);

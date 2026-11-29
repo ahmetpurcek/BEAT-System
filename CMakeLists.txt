@@ -33,11 +33,11 @@ set(SOURCES
     src/portscan/port_scanner.c
 
     # sentinel
-    src/sentinel/cam_net.c
-    src/sentinel/camera_discovery.c
-    src/sentinel/camera_vuln.c
-    src/sentinel/camera_access.c
-    src/sentinel/video_stream.c
+    src/sentinel/sentinel_net.c
+    src/sentinel/sentinel_discovery.c
+    src/sentinel/sentinel_vuln.c
+    src/sentinel/sentinel_access.c
+    src/sentinel/sentinel_video.c
     src/sentinel/sentinel_core.c
     src/sentinel/sentinel_proto.c
     src/sentinel/sentinel_exploit.c

@@ -1,5 +1,5 @@
 /*
- * camera_access.c — Kamera Erisim Motoru (Faz 3)
+ * sentinel_access.c — Kamera Erisim Motoru (Faz 3)
  *
  * Iki asamali erisim:
  *   A) Hizli RTSP DESCRIBE sondasi (kendi TCP soketimiz):
@@ -12,10 +12,10 @@
  *
  * Tum isler tek arka plan thread'de, mutex korumali job tablosuyla calisir.
  */
-#include "camera_access.h"
-#include "camera_vuln.h"
-#include "cam_net.h"
-#include "video_stream.h"
+#include "sentinel_access.h"
+#include "sentinel_vuln.h"
+#include "sentinel_net.h"
+#include "sentinel_video.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -96,7 +96,7 @@ static int ca_rtsp_exchange(const char *ip, int port, const char *path,
 
 /*
  * RTSP DESCRIBE sondasi. user/pass NULL/"" ise kimliksiz.
- * allow_digest=1 ise 401 + Digest durumunda cam_net ile NATIVE Digest
+ * allow_digest=1 ise 401 + Digest durumunda sentinel_net ile NATIVE Digest
  * Authorization basligi uretilip tek sefer yeniden denenir (ffmpeg'e gerek yok).
  * Doner:  0 = 200   1 = 401   2 = diger kod (404 vb.)   -1 = baglanti/zaman asimi
  * wwwauth: 401 ise WWW-Authenticate basligi.
@@ -140,12 +140,12 @@ static int ca_rtsp_describe(const char *ip, int port, const char *path,
 
     /* Native RTSP Digest (RFC 2617) tek seferlik yeniden deneme. */
     if (code == 401 && allow_digest && user && user[0] &&
-        wwwauth && cam_wwwauth_is_digest(wwwauth)) {
+        wwwauth && sentinel_net_wwwauth_is_digest(wwwauth)) {
         char uri[256];
         char dh[640];
         const char *p = (path && path[0]) ? path : "/";
         snprintf(uri, sizeof(uri), "rtsp://%s:%d%s", ip, port, p);
-        cam_http_digest_header(user, pass ? pass : "", wwwauth, "DESCRIBE",
+        sentinel_net_http_digest_header(user, pass ? pass : "", wwwauth, "DESCRIBE",
                                uri, dh, sizeof(dh));
         if (dh[0] &&
             ca_rtsp_exchange(ip, port, path, dh, timeout_ms, buf, sizeof(buf)) == 0) {
@@ -219,7 +219,7 @@ static int ca_ffmpeg_probe(const char *url, int timeout_ms) {
 }
 
 /* Varsayilan kimlikler artik camera_vuln.c'nin genis veritabanindan
- * (camera_vuln_default_creds) alinir; harici wordlist da desteklenir. */
+ * (sentinel_vuln_default_creds) alinir; harici wordlist da desteklenir. */
 
 /* ===================== Job tablosu ===================== */
 static CameraAccessJob g_jobs[CA_MAX_JOBS];
@@ -310,7 +310,7 @@ static int ca_build_paths(const char *base_url, char paths[][128], int maxp) {
     }
 
     int np = 0;
-    const char *const *common = camera_discovery_common_rtsp_paths(&np);
+    const char *const *common = sentinel_discovery_common_rtsp_paths(&np);
     for (int i = 0; i < np && n < maxp; i++) {
         int dup = 0;
         for (int k = 0; k < n; k++)
@@ -373,7 +373,7 @@ static int ca_try_one_cred(int idx, const char *ip, int port, const char *path,
 }
 
 /* Ilk JPEG/PNG karesini HTTP uzerinden cekmeyi deneyen yardimci; MJPEG
- * multipart govdelerden de kare ayiklar (camera_access_snapshot ile ayni). */
+ * multipart govdelerden de kare ayiklar (sentinel_access_snapshot ile ayni). */
 static int ca_fetch_binary(const char *ip, int port, const char *path,
                            const char *user, const char *pass,
                            const char *out_path, int timeout_ms);
@@ -386,7 +386,7 @@ static int ca_try_cred_http(int idx, const char *ip, int http_port,
     int hp = http_port > 0 ? http_port : 80;
     char detail[CA_ERR_LEN] = "";
     char sess[512] = "";
-    if (camera_vuln_http_auth(ip, hp, 0, vendor, user, pass,
+    if (sentinel_vuln_http_auth(ip, hp, 0, vendor, user, pass,
                               sess, sizeof(sess), NULL, 0,
                               detail, sizeof(detail)) != 1)
         return 0;
@@ -396,7 +396,7 @@ static int ca_try_cred_http(int idx, const char *ip, int http_port,
     char saved[256] = "";
     int snapi = -1;
     int np = 0;
-    const char *const *sp = camera_vuln_snapshot_paths(&np);
+    const char *const *sp = sentinel_vuln_snapshot_paths(&np);
     for (int i = 0; i < np; i++) {
         if (ca_is_cancelled(idx)) return -1;
         char tmppath[256];
@@ -447,8 +447,8 @@ static int ca_run_http_creds(int idx, const char *ip, int http_port,
 
     /* 1) varsayilan DB + wordlist */
     int nd = 0, nw = 0;
-    const CamCred *def = camera_vuln_default_creds(&nd);
-    const CamCred *wl  = camera_vuln_wordlist_creds(&nw);
+    const CamCred *def = sentinel_vuln_default_creds(&nd);
+    const CamCred *wl  = sentinel_vuln_wordlist_creds(&nw);
     for (int pass_i = 0; pass_i < 2; pass_i++) {
         const CamCred *tab = pass_i == 0 ? def : wl;
         int nt = pass_i == 0 ? nd : nw;
@@ -467,8 +467,8 @@ static int ca_run_http_creds(int idx, const char *ip, int http_port,
 
     /* 2) kombinasyon (kullanici x parola) — butce dahilinde */
     int nu = 0, npw = 0;
-    const char *const *us = camera_vuln_usernames(&nu);
-    const char *const *ps = camera_vuln_passwords(&npw);
+    const char *const *us = sentinel_vuln_usernames(&nu);
+    const char *const *ps = sentinel_vuln_passwords(&npw);
     for (int ui = 0; ui < nu; ui++) {
         for (int pi = 0; pi < npw; pi++) {
             if (ca_now() - t0 > budget) return 0;
@@ -598,7 +598,7 @@ static void ca_process(int idx) {
     if (cfg.http_port > 0) {
         ca_set_status(idx, "bilinen zafiyet sondalari...");
         char detail[CA_ERR_LEN] = "";
-        unsigned m = camera_vuln_probe_authbypass(
+        unsigned m = sentinel_vuln_probe_authbypass(
             cfg.ip, cfg.http_port, 0,
             cfg.vendor[0] ? cfg.vendor : NULL, detail, sizeof(detail));
         if (m) {
@@ -611,7 +611,7 @@ static void ca_process(int idx) {
 
     /* --- Asama 3: varsayilan kimlikler (genis DB) --- */
     int ncred = 0;
-    const CamCred *creds = camera_vuln_default_creds(&ncred);
+    const CamCred *creds = sentinel_vuln_default_creds(&ncred);
     for (int i = 0; creds && i < ncred && i < CA_DEFAULT_CREDS; i++) {
         if (ca_is_cancelled(idx)) return;
         platform_mutex_lock(&g_lock);
@@ -684,7 +684,7 @@ static void *ca_worker_main(void *arg) {
 }
 
 /* ===================== Genel API ===================== */
-void camera_access_init(void) {
+void sentinel_access_init(void) {
     if (g_init) return;
     memset(g_jobs, 0, sizeof(g_jobs));
     g_job_count = 0;
@@ -697,7 +697,7 @@ void camera_access_init(void) {
         g_running = 0;
 }
 
-void camera_access_shutdown(void) {
+void sentinel_access_shutdown(void) {
     if (!g_init) return;
     /* Calisan probu kes: tum aktif isleri iptal et, isciyi durdur.
      * Isci detach edilir; uzun problar bitene kadar thread yasar. Mutex'i
@@ -715,7 +715,7 @@ void camera_access_shutdown(void) {
     g_running = 0;
 }
 
-int camera_access_start(const char *ip, int port, const char *base_url,
+int sentinel_access_start(const char *ip, int port, const char *base_url,
                         int auth_required, const char *realm) {
     if (!g_init || !ip || !ip[0]) return -1;
     platform_mutex_lock(&g_lock);
@@ -750,7 +750,7 @@ int camera_access_start(const char *ip, int port, const char *base_url,
     return 0;
 }
 
-int camera_access_try_credentials(const char *ip, const char *user,
+int sentinel_access_try_credentials(const char *ip, const char *user,
                                   const char *pass) {
     if (!g_init || !ip || !ip[0]) return -1;
     platform_mutex_lock(&g_lock);
@@ -772,7 +772,7 @@ int camera_access_try_credentials(const char *ip, const char *user,
 }
 
 
-int camera_access_get(const char *ip, CameraAccessJob *out) {
+int sentinel_access_get(const char *ip, CameraAccessJob *out) {
     if (!g_init || !ip || !out) return 0;
     platform_mutex_lock(&g_lock);
     int idx = ca_find(ip);
@@ -782,7 +782,7 @@ int camera_access_get(const char *ip, CameraAccessJob *out) {
     return ok;
 }
 
-int camera_access_busy(const char *ip) {
+int sentinel_access_busy(const char *ip) {
     if (!g_init) return 0;
     platform_mutex_lock(&g_lock);
     int idx = ca_find(ip);
@@ -795,7 +795,7 @@ int camera_access_busy(const char *ip) {
 
 
 /* ===================== Kesif baglami + snapshot ===================== */
-void camera_access_set_context(const char *ip, int http_port, const char *vendor) {
+void sentinel_access_set_context(const char *ip, int http_port, const char *vendor) {
     if (!g_init || !ip || !ip[0]) return;
     platform_mutex_lock(&g_lock);
     int idx = ca_find(ip);
@@ -808,7 +808,7 @@ void camera_access_set_context(const char *ip, int http_port, const char *vendor
     platform_mutex_unlock(&g_lock);
 }
 
-/* Ham HTTP GET ile ikili (JPEG/PNG) govde indirir; cam_net CamConn kullanir.
+/* Ham HTTP GET ile ikili (JPEG/PNG) govde indirir; sentinel_net CamConn kullanir.
  * Basarisizsa <0. Doner: 0 = goruntu yazildi. */
 static int ca_fetch_binary(const char *ip, int port, const char *path,
                            const char *user, const char *pass,
@@ -822,30 +822,30 @@ static int ca_fetch_binary(const char *ip, int port, const char *path,
     if (user && user[0]) {
         char raw[160], b64[256];
         snprintf(raw, sizeof(raw), "%s:%s", user, pass ? pass : "");
-        cam_b64_encode((const unsigned char *)raw, (int)strlen(raw), b64, sizeof(b64));
+        sentinel_net_b64_encode((const unsigned char *)raw, (int)strlen(raw), b64, sizeof(b64));
         snprintf(ahdr, sizeof(ahdr), "Authorization: Basic %s\r\n", b64);
     }
 
     int result = -1;
     for (int attempt = 0; attempt < 3 && result != 0; attempt++) {
         CamConn c;
-        if (cam_conn_open(&c, ip, port, timeout_ms, 0) != 0) break;
+        if (sentinel_net_conn_open(&c, ip, port, timeout_ms, 0) != 0) break;
         char req[1280];
         snprintf(req, sizeof(req),
                  "GET %s HTTP/1.0\r\nHost: %s\r\n%sConnection: close\r\n\r\n",
                  path, ip, ahdr);
-        if (cam_conn_write(&c, req, (int)strlen(req), timeout_ms) < 0) {
-            cam_conn_close(&c);
+        if (sentinel_net_conn_write(&c, req, (int)strlen(req), timeout_ms) < 0) {
+            sentinel_net_conn_close(&c);
             break;
         }
         int total = 0;
         for (;;) {
             if (total >= cap - 1) break;
-            int r = cam_conn_read(&c, buf + total, cap - 1 - total, timeout_ms);
+            int r = sentinel_net_conn_read(&c, buf + total, cap - 1 - total, timeout_ms);
             if (r <= 0) break;
             total += r;
         }
-        cam_conn_close(&c);
+        sentinel_net_conn_close(&c);
         if (total <= 0) break;
         buf[total] = '\0';
 
@@ -874,9 +874,9 @@ static int ca_fetch_binary(const char *ip, int port, const char *path,
                 memcpy(www, w, (size_t)n);
                 www[n] = '\0';
             }
-            if (attempt == 0 && user && user[0] && cam_wwwauth_is_digest(www)) {
+            if (attempt == 0 && user && user[0] && sentinel_net_wwwauth_is_digest(www)) {
                 char dh[640];
-                cam_http_digest_header(user, pass ? pass : "", www, "GET", path,
+                sentinel_net_http_digest_header(user, pass ? pass : "", www, "GET", path,
                                        dh, sizeof(dh));
                 if (dh[0]) { snprintf(ahdr, sizeof(ahdr), "%s", dh); continue; }
             }
@@ -916,15 +916,15 @@ static int ca_fetch_binary(const char *ip, int port, const char *path,
     return result;
 }
 
-int camera_access_snapshot(const char *ip, const char *out_path) {
+int sentinel_access_snapshot(const char *ip, const char *out_path) {
     if (!g_init || !ip || !ip[0] || !out_path || !out_path[0]) return -1;
     CameraAccessJob j;
-    if (!camera_access_get(ip, &j)) return -1;
+    if (!sentinel_access_get(ip, &j)) return -1;
     if (j.state != CA_FOUND) return -1;
     int hp = j.http_port > 0 ? j.http_port : 80;
 
     int npaths = 0;
-    const char *const *paths = camera_vuln_snapshot_paths(&npaths);
+    const char *const *paths = sentinel_vuln_snapshot_paths(&npaths);
     const char *u = j.found_user[0] ? j.found_user : NULL;
     for (int i = 0; i < npaths; i++) {
         if (ca_fetch_binary(ip, hp, paths[i], u, j.found_pass, out_path, 4000) == 0) {

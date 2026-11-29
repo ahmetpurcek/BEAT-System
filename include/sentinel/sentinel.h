@@ -1,11 +1,78 @@
+/* ============================================================================
+ * SENTINEL v2 — PIPELINE HARITASI
+ * ============================================================================
+ *
+ * Tum modul dosyalari "sentinel_" onekini tasir. Iki hat vardir: pasif/gorsel
+ * hat (kesif -> erisim -> izleme) ve aktif exploit hatti (GUI'de "SENTINEL v2"
+ * adiyla gosterilir).
+ *
+ *
+ *  [PASIF / GORSEL HAT]  canli akis, exploit yok
+ *  ---------------------------------------------------------------------------
+ *
+ *     +---------------------+
+ *     | sentinel_discovery  |   kesif: ARP + port taramasi + RTSP/HTTP/ONVIF
+ *     +----------+----------+
+ *                |
+ *                v
+ *     +---------------------+
+ *     | sentinel_vuln       |   parmak izi + bilinen zafiyet sondalari
+ *     +----------+----------+
+ *                |
+ *                v
+ *     +---------------------+
+ *     | sentinel_access     |   otonom erisim (RTSP DESCRIBE / HTTP auth)
+ *     +----------+----------+
+ *                |
+ *                v
+ *     +---------------------+
+ *     | sentinel_video      |   uygulama-ici izleme (RTSP/MJPEG -> Texture2D)
+ *     +---------------------+
+ *
+ *
+ *  [AKTIF EXPLOIT HATTI]  GUI'de "SENTINEL v2"
+ *  ---------------------------------------------------------------------------
+ *
+ *     +---------------------+
+ *     | sentinel_discovery  |   ayni kesif ciktisi (salt okunur)
+ *     +----------+----------+
+ *                |
+ *                v
+ *     +---------------------+
+ *     | sentinel_proto      |   protokol fingerprint (ONVIF / RTSP / HTTP / WS)
+ *     +----------+----------+
+ *                |
+ *                v
+ *     +---------------------+          +---------------------+
+ *     | sentinel_core       | -------> | sentinel_exploit    |
+ *     | orkestrasyon,       |          | exploit karar       |
+ *     | CVSS skor, config   |          | motoru, pivot       |
+ *     +----------+----------+          +---------------------+
+ *                |
+ *                v
+ *     +---------------------+
+ *     | sentinel_fuzz       |   yapi-farkindalikli fuzzer
+ *     +---------------------+
+ *
+ *
+ *  NOT: sentinel_fw BU HATTA DEGIL.
+ *  ---------------------------------------------------------------------------
+ *     sentinel_fw.c ayri ve cevrimdisi bir aractir: yalnizca utils.h'ye
+ *     bagimlidir, --sentinel-fw CLI bayragiyla tetiklenir, firmware imaji
+ *     analizi yapar ve canli ag hattiyla (kamera / sentinel_net) hic konusmaz.
+ *     Bu yuzden yukaridaki iki hattin hicbirine dahil degildir; isim olarak
+ *     "sentinel_" onegini tasimasi yalnizca tutarlilik icindir.
+ * ============================================================================
+ */
+
 /*
  * sentinel.h — SENTINEL v2: Otonom Kamera Istismar Platformu Cekirdegi
  *
- * BEAT System'in kamera hattini (camera_discovery / camera_vuln /
- * camera_access / video_stream) BOZMADAN onun ustune kurulan faz motoru.
+ * BEAT System'in kamera hattini (sentinel_discovery / sentinel_vuln /
+ * sentinel_access / sentinel_video) BOZMADAN onun ustune kurulan faz motoru.
  *
  * Tasarim ilkeleri:
- *   - Faz 1 keşfi camera_discovery tarafindan uretilir ve SADECE OKUNUR.
+ *   - Faz 1 keşfi sentinel_discovery tarafindan uretilir ve SADECE OKUNUR.
  *     SENTINEL kendi keşif kodunu ayrica calistirir; mevcut motor degismez.
  *   - Her faz bagimsiz calistirilabilir; tum durum bellek icindedir.
  *   - Bir modul hata verirse orkestrator sonraki faza gecer (exception

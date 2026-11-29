@@ -95,16 +95,19 @@ message(STATUS "GLFW bulundu: ${GLFW3_VERSION} (raylib pencere arka ucu)")
 pkg_check_modules(PCAP REQUIRED IMPORTED_TARGET libpcap)
 target_link_libraries(beat_system PRIVATE PkgConfig::PCAP)
 
-# OpenSSL (QUIC Initial SNI + kamera TLS). Yoksa quic_sni.c yine derlenir;
-# HAVE_OPENSSL tanimsiz kalir ve o kod yollari kapanir.
+# OpenSSL (QUIC Initial SNI + kamera TLS + sentinel_net MD5/SHA1). Zorunlu:
+# sentinel_net.c kriptografisi artik OpenSSL EVP kullanir.
 find_package(OpenSSL)
-if(OpenSSL_FOUND)
-    target_compile_definitions(beat_system PRIVATE HAVE_OPENSSL)
-    target_link_libraries(beat_system PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-    message(STATUS "OpenSSL bulundu: QUIC SNI cozumleme + kamera TLS sondasi aktif")
-else()
-    message(STATUS "OpenSSL yok: QUIC SNI + kamera HTTPS sondasi devre disi (Basic/Digest yine calisir)")
+if(NOT OpenSSL_FOUND)
+    message(FATAL_ERROR
+        "OpenSSL bulunamadi (libssl-dev).\n"
+        "  sentinel_net.c artik MD5/SHA1 icin OpenSSL EVP kullaniyor,\n"
+        "  bu yuzden opsiyonel degil, zorunlu bagimlilik.\n"
+        "  Debian/Kali: sudo apt install libssl-dev")
 endif()
+target_compile_definitions(beat_system PRIVATE HAVE_OPENSSL)
+target_link_libraries(beat_system PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+message(STATUS "OpenSSL bulundu: QUIC SNI + kamera TLS sondasi + sentinel_net kriptografisi aktif")
 
 # libcrypt / libxcrypt. sentinel_fw.c crypt(3) ve crypt.h kullanir;
 # modern glibc crypt() saglamaz, bu yuzden eksikse link kirilir.

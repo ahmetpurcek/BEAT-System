@@ -5,11 +5,12 @@
  * islevleri tek yerde toplamak:
  *   - Zaman asimli TCP/TLS baglanti (CamConn soyutlamasi)
  *   - Basit HTTP/1.x istemcisi (GET/HEAD/POST, bas/digest auth, 401 ayristirma)
- *   - Saf-C MD5 / SHA1 / HMAC-SHA1 / Base64  (OpenSSL'e hard bagimlilik yok;
- *     TLS icin OpenSSL varsa kullanilir, yoksa HTTPS sondasi atlanir)
+ *   - MD5 / SHA1 (OpenSSL EVP) + Base64. OpenSSL artik zorunlu bagimlilik;
+ *     TLS kodu ayrica HAVE_OPENSSL tanimina baglidir (tanimsizsa HTTPS atlanir)
  *   - HTTP Digest (RFC 2617) Authorization basligi uretimi
  *
- * Harici bagimlilik: POSIX soketleri. TLS yalnizca HAVE_OPENSSL tanimli ise.
+ * Harici bagimlilik: POSIX soketleri + OpenSSL (EVP; TLS icin SSL).
+ * TLS kodu yalnizca HAVE_OPENSSL tanimli ise derlenir.
  */
 #ifndef CAM_NET_H
 #define CAM_NET_H
@@ -31,7 +32,7 @@ int  sentinel_net_conn_write(CamConn *c, const void *buf, int len, int timeout_m
 int  sentinel_net_conn_read(CamConn *c, void *buf, int len, int timeout_ms);
 void sentinel_net_conn_close(CamConn *c);
 
-/* ================= Kripto (saf C) ================= */
+/* ================= Kripto (OpenSSL EVP) ================= */
 void sentinel_net_b64_encode(const unsigned char *in, int len, char *out, int outlen);
 
 void sentinel_net_md5(const unsigned char *in, size_t len, unsigned char out[16]);

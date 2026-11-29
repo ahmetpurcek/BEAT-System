@@ -16,7 +16,5 @@ Makefile
 
 
 sentinel_fw/
-sentinel_reports/
-*.db
-build-dbg/
+snapshots/
 graphify-out/

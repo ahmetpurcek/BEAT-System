@@ -19,6 +19,8 @@
 #include <arpa/inet.h>
 #include <poll.h>
 
+#include <openssl/evp.h>   /* MD5/SHA1: zorunlu bagimlilik (OpenSSL EVP) */
+
 #ifdef HAVE_OPENSSL
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -197,70 +199,33 @@ void sentinel_net_b64_encode(const unsigned char *in, int len, char *out, int ou
 }
 
 /* =====================================================================
- * MD5 (RFC 1321, saf C)
+ * MD5 / SHA1 (OpenSSL EVP)
+ *
+ * Not: daha once burada elle yazilmis MD5 (RFC 1321) ve SHA1 (RFC 3174)
+ * blok isleyicileri vardi. Kendi saldiri yuzeyimizi kucultmek icin
+ * hesaplama OpenSSL EVP'ye devredildi; tek kripto kutuphanesi OpenSSL.
  * ===================================================================== */
-typedef struct { uint32_t h[4]; uint64_t len; unsigned char b[64]; size_t bl; } sentinel_net_md5_ctx;
+static void sentinel_net_evp_digest(const EVP_MD *md,
+                                    const unsigned char *in, size_t len,
+                                    unsigned char *out, unsigned int outlen) {
+    EVP_MD_CTX *ctx;
+    unsigned int got = 0;
 
-static const uint32_t MD5_K[64] = {
-    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
-    0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
-    0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
-    0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
-    0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
-    0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
-    0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
-    0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391
-};
-static const int MD5_S[64] = {
-    7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
-    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
-    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
-    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
-};
+    if (!md) { memset(out, 0, outlen); return; }
+    ctx = EVP_MD_CTX_new();
+    if (!ctx) { memset(out, 0, outlen); return; }
 
-static uint32_t rol32(uint32_t x, int c){ return (x << c) | (x >> (32 - c)); }
-
-static void md5_block(sentinel_net_md5_ctx *ctx, const unsigned char *p) {
-    uint32_t m[16];
-    for (int i = 0; i < 16; i++)
-        m[i] = (uint32_t)p[i*4] | ((uint32_t)p[i*4+1] << 8) |
-               ((uint32_t)p[i*4+2] << 16) | ((uint32_t)p[i*4+3] << 24);
-    uint32_t a = ctx->h[0], b = ctx->h[1], c = ctx->h[2], d = ctx->h[3];
-    for (int i = 0; i < 64; i++) {
-        uint32_t f; int g;
-        if (i < 16)      { f = (b & c) | (~b & d);      g = i; }
-        else if (i < 32) { f = (d & b) | (~d & c);      g = (5*i + 1) % 16; }
-        else if (i < 48) { f = b ^ c ^ d;               g = (3*i + 5) % 16; }
-        else             { f = c ^ (b | ~d);            g = (7*i) % 16; }
-        uint32_t tmp = d;
-        d = c; c = b;
-        b = b + rol32(a + f + MD5_K[i] + m[g], MD5_S[i]);
-        a = tmp;
+    if (EVP_DigestInit_ex(ctx, md, NULL) != 1 ||
+        (len > 0 && EVP_DigestUpdate(ctx, in, len) != 1) ||
+        EVP_DigestFinal_ex(ctx, out, &got) != 1 || got != outlen) {
+        /* void imza: cagirana hata bildirilemez; sifir cikti ile don. */
+        memset(out, 0, outlen);
     }
-    ctx->h[0] += a; ctx->h[1] += b; ctx->h[2] += c; ctx->h[3] += d;
+    EVP_MD_CTX_free(ctx);
 }
 
 void sentinel_net_md5(const unsigned char *in, size_t len, unsigned char out[16]) {
-    sentinel_net_md5_ctx ctx;
-    ctx.h[0]=0x67452301; ctx.h[1]=0xefcdab89; ctx.h[2]=0x98badcfe; ctx.h[3]=0x10325476;
-    ctx.len = 0; ctx.bl = 0;
-    size_t i = 0;
-    while (i < len) {
-        ctx.b[ctx.bl++] = in[i++];
-        if (ctx.bl == 64) { md5_block(&ctx, ctx.b); ctx.len += 64; ctx.bl = 0; }
-    }
-    uint64_t bits = (uint64_t)len * 8;
-    ctx.b[ctx.bl++] = 0x80;
-    if (ctx.bl > 56) { while (ctx.bl < 64) ctx.b[ctx.bl++] = 0; md5_block(&ctx, ctx.b); ctx.bl = 0; }
-    while (ctx.bl < 56) ctx.b[ctx.bl++] = 0;
-    for (int k = 0; k < 8; k++) ctx.b[56 + k] = (unsigned char)(bits >> (8 * k));
-    md5_block(&ctx, ctx.b);
-    for (int k = 0; k < 4; k++) {
-        out[k*4]   = (unsigned char)(ctx.h[k]);
-        out[k*4+1] = (unsigned char)(ctx.h[k] >> 8);
-        out[k*4+2] = (unsigned char)(ctx.h[k] >> 16);
-        out[k*4+3] = (unsigned char)(ctx.h[k] >> 24);
-    }
+    sentinel_net_evp_digest(EVP_md5(), in, len, out, 16);
 }
 
 static void hex32(const unsigned char *in, int n, char *out) {
@@ -275,51 +240,10 @@ void sentinel_net_md5_hex(const void *in, size_t len, char out[33]) {
 }
 
 /* =====================================================================
- * SHA1 (RFC 3174, saf C)
+ * SHA1 (OpenSSL EVP)
  * ===================================================================== */
-typedef struct { uint32_t h[5]; uint64_t len; unsigned char b[64]; size_t bl; } sentinel_net_sha1_ctx;
-
-static void sha1_block(sentinel_net_sha1_ctx *ctx, const unsigned char *p) {
-    uint32_t w[80];
-    for (int i = 0; i < 16; i++)
-        w[i] = ((uint32_t)p[i*4] << 24) | ((uint32_t)p[i*4+1] << 16) |
-               ((uint32_t)p[i*4+2] << 8) | (uint32_t)p[i*4+3];
-    for (int i = 16; i < 80; i++)
-        w[i] = rol32(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
-    uint32_t a=ctx->h[0], b=ctx->h[1], c=ctx->h[2], d=ctx->h[3], e=ctx->h[4];
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k;
-        if (i < 20)      { f = (b & c) | (~b & d);              k = 0x5a827999; }
-        else if (i < 40) { f = b ^ c ^ d;                        k = 0x6ed9eba1; }
-        else if (i < 60) { f = (b & c) | (b & d) | (c & d);      k = 0x8f1bbcdc; }
-        else             { f = b ^ c ^ d;                        k = 0xca62c1d6; }
-        uint32_t tmp = rol32(a, 5) + f + e + k + w[i];
-        e = d; d = c; c = rol32(b, 30); b = a; a = tmp;
-    }
-    ctx->h[0]+=a; ctx->h[1]+=b; ctx->h[2]+=c; ctx->h[3]+=d; ctx->h[4]+=e;
-}
-
 void sentinel_net_sha1(const unsigned char *in, size_t len, unsigned char out[20]) {
-    sentinel_net_sha1_ctx ctx;
-    ctx.h[0]=0x67452301; ctx.h[1]=0xEFCDAB89; ctx.h[2]=0x98BADCFE; ctx.h[3]=0x10325476; ctx.h[4]=0xC3D2E1F0;
-    ctx.len = 0; ctx.bl = 0;
-    size_t i = 0;
-    while (i < len) {
-        ctx.b[ctx.bl++] = in[i++];
-        if (ctx.bl == 64) { sha1_block(&ctx, ctx.b); ctx.len += 64; ctx.bl = 0; }
-    }
-    uint64_t bits = (uint64_t)len * 8;
-    ctx.b[ctx.bl++] = 0x80;
-    if (ctx.bl > 56) { while (ctx.bl < 64) ctx.b[ctx.bl++] = 0; sha1_block(&ctx, ctx.b); ctx.bl = 0; }
-    while (ctx.bl < 56) ctx.b[ctx.bl++] = 0;
-    for (int k = 0; k < 8; k++) ctx.b[56 + k] = (unsigned char)(bits >> (8 * (7 - k)));
-    sha1_block(&ctx, ctx.b);
-    for (int k = 0; k < 5; k++) {
-        out[k*4]   = (unsigned char)(ctx.h[k] >> 24);
-        out[k*4+1] = (unsigned char)(ctx.h[k] >> 16);
-        out[k*4+2] = (unsigned char)(ctx.h[k] >> 8);
-        out[k*4+3] = (unsigned char)(ctx.h[k]);
-    }
+    sentinel_net_evp_digest(EVP_sha1(), in, len, out, 20);
 }
 
 void sentinel_net_sha1_b64(const void *in, size_t len, char *out, int outlen) {

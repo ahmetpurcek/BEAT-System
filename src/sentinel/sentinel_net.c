@@ -29,7 +29,7 @@
  * ===================================================================== */
 
 #ifdef HAVE_OPENSSL
-static void cam_tls_init_once(void) {
+static void sentinel_net_tls_init_once(void) {
     static int done = 0;
     if (done) return;
     SSL_library_init();
@@ -40,7 +40,7 @@ static void cam_tls_init_once(void) {
 #endif
 
 
-static int cam_tcp_connect(const char *ip, int port, int timeout_ms) {
+static int sentinel_net_tcp_connect(const char *ip, int port, int timeout_ms) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
 
@@ -74,13 +74,13 @@ static int cam_tcp_connect(const char *ip, int port, int timeout_ms) {
 int sentinel_net_conn_open(CamConn *c, const char *ip, int port, int timeout_ms, int tls) {
     if (!c) return -1;
     c->fd = -1; c->ssl = NULL; c->is_tls = 0;
-    int fd = cam_tcp_connect(ip, port, timeout_ms);
+    int fd = sentinel_net_tcp_connect(ip, port, timeout_ms);
     if (fd < 0) return -1;
     c->fd = fd;
 
 #ifdef HAVE_OPENSSL
     if (tls) {
-        cam_tls_init_once();
+        sentinel_net_tls_init_once();
         SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
         if (!ctx) { close(fd); c->fd = -1; return -2; }
         SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
@@ -199,7 +199,7 @@ void sentinel_net_b64_encode(const unsigned char *in, int len, char *out, int ou
 /* =====================================================================
  * MD5 (RFC 1321, saf C)
  * ===================================================================== */
-typedef struct { uint32_t h[4]; uint64_t len; unsigned char b[64]; size_t bl; } cam_md5_ctx;
+typedef struct { uint32_t h[4]; uint64_t len; unsigned char b[64]; size_t bl; } sentinel_net_md5_ctx;
 
 static const uint32_t MD5_K[64] = {
     0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
@@ -220,7 +220,7 @@ static const int MD5_S[64] = {
 
 static uint32_t rol32(uint32_t x, int c){ return (x << c) | (x >> (32 - c)); }
 
-static void md5_block(cam_md5_ctx *ctx, const unsigned char *p) {
+static void md5_block(sentinel_net_md5_ctx *ctx, const unsigned char *p) {
     uint32_t m[16];
     for (int i = 0; i < 16; i++)
         m[i] = (uint32_t)p[i*4] | ((uint32_t)p[i*4+1] << 8) |
@@ -241,7 +241,7 @@ static void md5_block(cam_md5_ctx *ctx, const unsigned char *p) {
 }
 
 void sentinel_net_md5(const unsigned char *in, size_t len, unsigned char out[16]) {
-    cam_md5_ctx ctx;
+    sentinel_net_md5_ctx ctx;
     ctx.h[0]=0x67452301; ctx.h[1]=0xefcdab89; ctx.h[2]=0x98badcfe; ctx.h[3]=0x10325476;
     ctx.len = 0; ctx.bl = 0;
     size_t i = 0;
@@ -277,9 +277,9 @@ void sentinel_net_md5_hex(const void *in, size_t len, char out[33]) {
 /* =====================================================================
  * SHA1 (RFC 3174, saf C)
  * ===================================================================== */
-typedef struct { uint32_t h[5]; uint64_t len; unsigned char b[64]; size_t bl; } cam_sha1_ctx;
+typedef struct { uint32_t h[5]; uint64_t len; unsigned char b[64]; size_t bl; } sentinel_net_sha1_ctx;
 
-static void sha1_block(cam_sha1_ctx *ctx, const unsigned char *p) {
+static void sha1_block(sentinel_net_sha1_ctx *ctx, const unsigned char *p) {
     uint32_t w[80];
     for (int i = 0; i < 16; i++)
         w[i] = ((uint32_t)p[i*4] << 24) | ((uint32_t)p[i*4+1] << 16) |
@@ -300,7 +300,7 @@ static void sha1_block(cam_sha1_ctx *ctx, const unsigned char *p) {
 }
 
 void sentinel_net_sha1(const unsigned char *in, size_t len, unsigned char out[20]) {
-    cam_sha1_ctx ctx;
+    sentinel_net_sha1_ctx ctx;
     ctx.h[0]=0x67452301; ctx.h[1]=0xEFCDAB89; ctx.h[2]=0x98BADCFE; ctx.h[3]=0x10325476; ctx.h[4]=0xC3D2E1F0;
     ctx.len = 0; ctx.bl = 0;
     size_t i = 0;

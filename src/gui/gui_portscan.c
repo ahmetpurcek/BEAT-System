@@ -37,10 +37,10 @@ static int  g_ps_type_sel = 1;          /* varsayılan: TCP SYN */
 /* Port modu */
 enum { PS_UI_TOP = 0, PS_UI_RANGE, PS_UI_LIST };
 static int  g_ps_port_mode = PS_UI_TOP;
-static int  g_ps_preset = 0;            /* 0 top, 1 1-1024, 2 1-10000, 3 tam */
+static int  g_ps_preset = 0;            /* 0 yok, 1 1-1024, 3 tümü (2 kaldırıldı) */
 static char g_ps_range_a[8] = "1";
 static char g_ps_range_b[8] = "1024";
-static char g_ps_list[256] = "22,80,443";
+static char g_ps_list[256] = "";   /* kullanıcı yazana kadar boş */
 static char g_ps_list_err[128] = "";
 static int  g_ps_list_count = 0;
 static char g_ps_list_last[256] = "";
@@ -584,7 +584,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     /* Serbest metin hedef */
     Rectangle tb = {(float)cx, (float)cy, (float)cw, 22};
     ps_textbox(1, tb, g_ps_extra, (int)sizeof(g_ps_extra));
-    if (!g_ps_extra[0])
+    if (!g_ps_extra[0] && g_ps_edit_field != 1)
         DrawTextC("Ek hedef: 10.0.0.5, 10.0.0.0/24, 10.0.0.10-20",
                   cx + 6, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150));
 
@@ -635,7 +635,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     char phint[48];
     if (g_ps_port_mode == PS_UI_LIST) {
         if (g_ps_spec_valid) snprintf(phint, sizeof(phint), "%d port (özel)", g_ps_list_count);
-        else                 snprintf(phint, sizeof(phint), "özel: hatalı");
+        else                 snprintf(phint, sizeof(phint), "özel");
     } else if (g_ps_port_mode == PS_UI_TOP) {
         snprintf(phint, sizeof(phint), ps_ports_are_protocols() ? "top protokol" : "top 100");
     } else {
@@ -648,30 +648,36 @@ static void ps_draw_left(int x, int y, int w, int h) {
     int bw = (cw - 3 * 4) / 4;
     const char *p1 = prot ? "Top Prot." : "Top 100";
     const char *p2 = prot ? "1-255" : "1-1024";
-    const char *p3 = prot ? "—" : "1-10000";
-    const char *p4 = prot ? "Liste" : "Tümü";
+    const char *p4 = "Tümü";
 
     if (ps_chip((Rectangle){(float)cx, (float)cy, (float)bw, 18}, p1,
-                g_ps_port_mode == PS_UI_TOP, COLOR_ACCENT, 1))
-        { g_ps_port_mode = PS_UI_TOP; ps_resolve_spec(); }
+                g_ps_port_mode == PS_UI_TOP, COLOR_ACCENT, 1)) {
+        g_ps_port_mode = PS_UI_TOP;
+        if (g_ps_edit_field == 4) g_ps_edit_field = 0;
+        ps_resolve_spec();
+    }
     if (ps_chip((Rectangle){(float)(cx + bw + 4), (float)cy, (float)bw, 18}, p2,
-                g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 1, COLOR_ACCENT,
-                !prot || 1)) {
+                g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 1, COLOR_ACCENT, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 1;
+        if (g_ps_edit_field == 4) g_ps_edit_field = 0;
         snprintf(g_ps_range_a, sizeof(g_ps_range_a), "1");
         snprintf(g_ps_range_b, sizeof(g_ps_range_b), prot ? "255" : "1024");
         ps_resolve_spec();
     }
-    if (ps_chip((Rectangle){(float)(cx + 2 * (bw + 4)), (float)cy, (float)bw, 18}, p3,
-                g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 2, COLOR_ACCENT, !prot)) {
-        g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 2;
-        snprintf(g_ps_range_a, sizeof(g_ps_range_a), "1");
-        snprintf(g_ps_range_b, sizeof(g_ps_range_b), "10000");
+    /* ÖZEL: diğer butonlar gibi yalnızca tıklanınca açılır. Port kutusu
+     * sadece bu moddayken görünür; tıklama kutuyu odaklar. */
+    if (ps_chip((Rectangle){(float)(cx + 2 * (bw + 4)), (float)cy, (float)bw, 18},
+                "ÖZEL", g_ps_port_mode == PS_UI_LIST, COLOR_ACCENT, 1)) {
+        if (g_ps_port_mode != PS_UI_LIST) {
+            g_ps_port_mode = PS_UI_LIST;
+            g_ps_edit_field = 4;   /* kutu açılır ve odaklanır */
+        }
         ps_resolve_spec();
     }
     if (ps_chip((Rectangle){(float)(cx + 3 * (bw + 4)), (float)cy, (float)bw, 18}, p4,
                 g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 3, COLOR_ACCENT, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 3;
+        if (g_ps_edit_field == 4) g_ps_edit_field = 0;
         snprintf(g_ps_range_a, sizeof(g_ps_range_a), "1");
         snprintf(g_ps_range_b, sizeof(g_ps_range_b), prot ? "255" : "65535");
         ps_resolve_spec();
@@ -701,36 +707,17 @@ static void ps_draw_left(int x, int y, int w, int h) {
         cy += 22;
     }
 
-    /* --- Spesifik port girişi (her zaman görünür) ---
-     * "80", "80 445 5984", "80,443,1000-2000" gibi tekli/çoklu giriş.
-     * Butona basmak ya da kutuya yazmak bu modu etkinleştirir; tarama
-     * yalnızca bu portlarda yapılır. */
-    int obw = 64;
-    Rectangle orow = {(float)cx, (float)cy, (float)(cw - obw - 6), 20};
-    int oedited = ps_textbox(4, orow, g_ps_list, (int)sizeof(g_ps_list));
-    if ((oedited || g_ps_edit_field == 4) && g_ps_list[0])
-        g_ps_port_mode = PS_UI_LIST;
-
-    if (g_ps_port_mode == PS_UI_LIST)
+    /* ÖZEL port kutusu yalnızca bu moddayken görünür. */
+    if (g_ps_port_mode == PS_UI_LIST) {
+        Rectangle orow = {(float)cx, (float)cy, (float)cw, 20};
+        ps_textbox(4, orow, g_ps_list, (int)sizeof(g_ps_list));
         DrawRectangleRoundedLinesEx(orow, 0.12f, 4, 1.4f,
                                     ui_alpha(COLOR_ACCENT, 220));
-    else if (!g_ps_list_err[0])
-        DrawRectangleRoundedLinesEx(orow, 0.12f, 4, 1.0f,
-                                    ui_alpha(COLOR_BORDER, 150));
+        if (!g_ps_list[0] && g_ps_edit_field != 4)
+            DrawTextC("ör. 80   443   5984   (boşluk ya da virgül)",
+                      cx + 6, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+        cy += 22;
 
-    if (!g_ps_list[0] && g_ps_edit_field != 4)
-        DrawTextC("80   443   5984   (boşluk ya da virgül)", cx + 6, cy + 7, 7,
-                  ui_alpha(COLOR_TEXT_DIM, 150));
-
-    if (ps_chip((Rectangle){(float)(cx + cw - obw), (float)cy, (float)obw, 20},
-                "ÖZEL", g_ps_port_mode == PS_UI_LIST, COLOR_ACCENT, 1)) {
-        g_ps_port_mode = PS_UI_LIST;
-        if (!g_ps_list[0]) snprintf(g_ps_list, sizeof(g_ps_list), "80,443,5984");
-        ps_resolve_spec();
-    }
-    cy += 22;
-
-    if (g_ps_port_mode == PS_UI_LIST) {
         ps_resolve_spec();
         if (g_ps_list_err[0]) {
             ps_text_clip(cx + 1, cy, 7, COLOR_RED, cw, g_ps_list_err);
@@ -1054,7 +1041,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     DrawRectangle(x + 6, hy + 12, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
     int top = hy + 16;
-    int card_h = 58;
+    int card_h = 47;
     int rows_h = h - (top - y) - card_h - 8;
     if (rows_h < PS_UI_ROW_H) rows_h = PS_UI_ROW_H;
 
@@ -1196,16 +1183,12 @@ static void ps_draw_detail(int x, int y, int w, int h) {
                  selp->version_confidence >= 90 ? COLOR_GREEN : COLOR_AMBER);
     }
 
-    char l2[320];
+    char l2[256];
     l2[0] = '\0';
     if (selp->product[0] || selp->version[0]) {
         snprintf(l2, sizeof(l2), "%.55s %.30s", selp->product, selp->version);
-        if (selp->info[0]) {
-            size_t u = strlen(l2);
-            snprintf(l2 + u, sizeof(l2) - u, "   ·   %.100s", selp->info);
-        }
     } else if (selp->info[0]) {
-        snprintf(l2, sizeof(l2), "%.190s", selp->info);
+        snprintf(l2, sizeof(l2), "%.150s", selp->info);
     } else {
         snprintf(l2, sizeof(l2), "sürüm bilgisi alınamadı");
     }

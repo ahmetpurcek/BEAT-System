@@ -105,6 +105,7 @@ void sbui_job_shutdown(void);
 void draw_panel_site_block(int W, int H);
 void draw_panel_packets(int W, int H);
 void draw_panel_ports(int W, int H);
+void gui_portscan_cleanup(void);
 void gui_init(int width, int height);
 void gui_cleanup(void);
 int gui_should_close(void);

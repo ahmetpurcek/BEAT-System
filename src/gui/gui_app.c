@@ -108,6 +108,7 @@ void gui_init(int width, int height) {
 }
 
 void gui_cleanup(void) {
+  gui_portscan_cleanup();
   sbui_job_shutdown();
   gui_camera_cleanup();
   if (g_custom_font.texture.id > 0)

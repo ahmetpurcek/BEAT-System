@@ -8,14 +8,14 @@
  *  - IP TTL randomization (pattern oluşmasını engelle)
  *  - Fragmentasyon desteği (IP fragment)
  *  - Decoy scan (sahte kaynak IP'ler)
- *  - Idle/Zombie scan
- *  - ACK scan ile firewall rule mapping
- *  - FTP bounce scan
+ *  - AF_PACKET L2 gönderim + MAC spoofing
+ *  - Genel IP fragmentasyonu (tüm raw scan type'ları)
+ *  - ACK scan ile firewall rule mapping / Window scan
+ *  - UDP ve IP protocol scan (ICMP dinleme ile)
  *  - Banner grab + servis fingerprint
  *  - SSL/TLS algılama
  *  - Zafiyet veritabanı (built-in CVE lookup)
- *  - Gürültü seviyesi kontrolü (paranoid → normal)
- *  - Otomatik hız ayarı (ağ koşullarına göre)
+ *  - T0-T5 timing template + token-bucket pacing + adaptif RTT timeout
  */
 #include "port_scanner.h"
 #include "utils.h"
@@ -26,6 +26,9 @@
 #include <time.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdatomic.h>
+#include <ctype.h>
+#include <limits.h>
 
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -33,6 +36,9 @@
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
 #include <netinet/udp.h>
+#include <netinet/ip_icmp.h>
+#include <net/ethernet.h>
+#include <linux/if_packet.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -971,40 +977,241 @@ static const VulnDBEntry g_vulndb[] = {
     {NULL, NULL, NULL, NULL, NULL, NULL}
 };
 
-/* ========== Global State ========== */
-static StealthConfig g_stealth = STEALTH_CONFIG_DEFAULT;
-static PortScanResults g_results;
-static int g_scanner_running = 0;
-static int g_initialized     = 0;
+/* ============================================================
+ *  YENİ TARAMA MOTORU
+ *  Tek global sonuç yerine hedef başına kayıt; her kayıt kendi
+ *  mutex'ine sahiptir. PortScanResults artık kopyalanabilir bir
+ *  anlık görüntüdür (içinde mutex yoktur).
+ * ============================================================ */
 
-/* ========== Zamanlama ========== */
+#define PS_ERR(fmt, ...) \
+    do { if (err && err_sz) snprintf(err, err_sz, fmt, ##__VA_ARGS__); } while (0)
+
+/* ---------- Çözülmüş timing parametreleri ---------- */
+typedef struct {
+    int    threads;            /* hedef başına worker sayısı */
+    int    min_delay_ms;
+    int    max_delay_ms;
+    int    jitter_percent;
+    int    max_retransmits;
+    double timeout_mult;       /* PS_TIMEOUT_BASE çarpanı */
+    int    min_timeout_ms;
+    int    min_rate;           /* paket/sn alt sınır (0 = yok) */
+    int    max_rate;           /* paket/sn üst sınır (0 = sınırsız) */
+    const char *name;
+} PsTiming;
+
+/* ---------- Hedef başına sonuç kaydı ---------- */
+typedef struct PsTargetRecord {
+    char              target_ip[MAX_IP_LEN];
+    uint32_t          ip_addr;          /* ağ byte sırası */
+    platform_mutex_t  lock;             /* yalnız data alanını korur */
+    platform_mutex_t  rtt_lock;         /* SRTT/RTTVAR istatistiği */
+    PortScanResults   data;
+    double            srtt_ms;
+    double            rttvar_ms;
+    int               rtt_samples;
+    _Atomic int       cancel;
+    _Atomic long long packets_sent;
+    _Atomic int       decoys_sent;
+    struct PsTargetRecord *next;
+} PsTargetRecord;
+
+/* ---------- Oturum (değişmez tarama parametreleri) ---------- */
+typedef struct {
+    char (*ips)[MAX_IP_LEN];   /* hedef IP kopyaları */
+    int             target_count;
+    PortScanType    type;
+    int            *ports;
+    int             port_count;
+    ScanConcurrencyMode mode;
+    StealthConfig   stealth;
+} SessionData;
+
+typedef enum {
+    PS_TCP_SYN = 0,
+    PS_TCP_FIN,
+    PS_TCP_NULL,
+    PS_TCP_XMAS,
+    PS_TCP_MAIMON,
+    PS_TCP_ACK,
+    PS_TCP_WINDOW
+} PsTcpMode;
+
+/* ---------- Worker ---------- */
+typedef struct {
+    PsTargetRecord     *rec;
+    const SessionData  *sd;
+    PsTiming            tm;
+    const int          *ports;      /* paylaşılan, salt okunur */
+    int                 start;
+    int                 count;
+    int                 nthreads;
+    uint32_t            seed;       /* worker'a özel PRNG */
+    int                 raw_send;   /* IPPROTO_RAW */
+    int                 raw_tcp;    /* IPPROTO_TCP dinleme */
+    int                 icmp;       /* IPPROTO_ICMP dinleme */
+    int                 l2;         /* AF_PACKET */
+    int                 l2_ready;
+    struct sockaddr_ll l2_addr;
+    uint32_t            src_ip;
+    uint8_t             src_mac[6];
+    uint8_t             spoof_mac[6];
+    uint8_t             dst_mac[6];
+    int                 degraded;   /* PS_DEGRADE_* (worker yerel) */
+} PsWorker;
+
+/* Decoy + gerçek paket gönderim işi */
+typedef struct {
+    uint32_t src;
+    uint16_t sport;
+    int      real;
+} PsJob;
+
+/* ---------- Token bucket pacer ---------- */
+typedef struct {
+    platform_mutex_t lock;
+    double  rate;          /* paket/sn; 0 = sınırsız */
+    double  tokens;
+    double  burst;
+    double  last_ms;
+    long long sent;
+    double  win_start_ms;
+    double  measured_pps;
+} PsRateLimiter;
+
+/* ---------- Global durum ---------- */
+static StealthConfig    g_stealth = STEALTH_CONFIG_DEFAULT;
+static platform_mutex_t g_cfg_lock;
+static int              g_initialized = 0;
+
+static PsTargetRecord  *g_targets = NULL;
+static int              g_target_count = 0;
+static platform_mutex_t g_targets_lock;
+
+static _Atomic int       g_session_running = 0;
+static _Atomic int       g_session_cancel = 0;
+static platform_thread_t g_session_thread;
+static int               g_session_thread_valid = 0;
+
+static PsRateLimiter     g_pacer;
+
+/* ---------- Zaman / PRNG / matematik ---------- */
 static double _get_time_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
 
-
-/* ========== Yardımcı ========== */
-static int _rand_range(int min, int max) {
-    if (max <= min) return min;
-    return min + rand() % (max - min + 1);
+/* rand() thread-safe değildir; her worker kendi xorshift durumunu taşır. */
+static uint32_t _rng_next(uint32_t *state) {
+    uint32_t x = *state ? *state : 0x9e3779b9u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
 }
 
-/* Akıllı delay: hız >= 3 ise hiç bekleme yok, düşük hızda kısıtlı jitter */
-static void _smart_delay(void) {
-    if (g_stealth.scan_speed >= 3) return;
-    int base = (g_stealth.scan_speed <= 0)
-               ? g_stealth.min_delay_ms
-               : g_stealth.min_delay_ms / 2;
-    if (base <= 0) return;
-    int jitter = (g_stealth.jitter_percent * g_stealth.max_delay_ms) / 100;
-    int d = base + (jitter > 0 ? rand() % (jitter + 1) : 0);
-    if (d > 50) d = 50; /* cap 50 ms */
-    if (d > 0) platform_sleep_ms(d);
+static int _rng_range(uint32_t *state, int lo, int hi) {
+    if (hi <= lo) return lo;
+    return lo + (int)(_rng_next(state) % (uint32_t)(hi - lo + 1));
 }
 
-/* ========== Public Helpers ========== */
+static int _clamp_int(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void _shuffle_ports(int *a, int n, uint32_t *seed) {
+    if (n < 2) return;
+    for (int i = n - 1; i > 0; i--) {
+        int j = (int)(_rng_next(seed) % (uint32_t)(i + 1));
+        int t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+}
+
+static int _cancelled(PsWorker *w) {
+    return atomic_load_explicit(&w->rec->cancel, memory_order_relaxed) ||
+           atomic_load_explicit(&g_session_cancel, memory_order_relaxed);
+}
+
+/* ---------- Timing template tablosu ---------- */
+/*
+ * Nmap T0-T5 yaklaşımı. threads hedef başına worker sayısıdır; toplam
+ * thread PS_THREAD_BUDGET ile sınırlanır. min/max_rate gerçek paket/sn
+ * sınırlarıdır (0 = sınırsız). T0/T1'deki gecikmeler bilinçli olarak çok
+ * yüksektir; nmap'in paranoid/sneaky davranışına karşılık gelir.
+ */
+static const PsTiming g_timing[PS_TIMING_LEVELS] = {
+    /* threads, min_d,  max_d,  jitter, retry, mult, min_to, min_r, max_r, name */
+    {  1, 300000, 300000,  0, 5, 6.00, 1500, 0,    1, "T0 Paranoid"   },
+    {  1,  15000,  15000,  0, 3, 4.00, 1000, 0,    2, "T1 Sneaky"     },
+    {  2,    400,    400, 10, 2, 2.00,  600, 0,   20, "T2 Polite"     },
+    {  4,      0,      0,  0, 1, 1.00,  300, 0,    0, "T3 Normal"     },
+    {  8,      0,      0,  0, 1, 0.50,  150, 0, 1000, "T4 Aggressive" },
+    { 16,      0,      0,  0, 0, 0.25,   80, 0, 5000, "T5 Insane"     }
+};
+
+static void _resolve_timing(const StealthConfig *cfg, PsTiming *out) {
+    int lvl = _clamp_int(cfg->timing_template, 0, PS_TIMING_LEVELS - 1);
+    *out = g_timing[lvl];
+
+    /* -1 = template değerini kullan, >=0 = kullanıcı override */
+    if (cfg->min_delay_ms    >= 0) out->min_delay_ms    = cfg->min_delay_ms;
+    if (cfg->max_delay_ms    >= 0) out->max_delay_ms    = cfg->max_delay_ms;
+    if (cfg->jitter_percent  >= 0) out->jitter_percent  = cfg->jitter_percent;
+    if (cfg->max_retransmits >= 0) out->max_retransmits = cfg->max_retransmits;
+    if (cfg->min_rate        >= 0) out->min_rate        = cfg->min_rate;
+    if (cfg->max_rate        >= 0) out->max_rate        = cfg->max_rate;
+
+    out->min_delay_ms    = _clamp_int(out->min_delay_ms, 0, 600000);
+    out->max_delay_ms    = _clamp_int(out->max_delay_ms, 0, 600000);
+    if (out->max_delay_ms < out->min_delay_ms)
+        out->max_delay_ms = out->min_delay_ms;
+    out->jitter_percent  = _clamp_int(out->jitter_percent, 0, 100);
+    out->max_retransmits = _clamp_int(out->max_retransmits, 0, 10);
+    out->min_rate        = _clamp_int(out->min_rate, 0, 1000000);
+    out->max_rate        = _clamp_int(out->max_rate, 0, 1000000);
+}
+
+const char *portscan_timing_name(int level) {
+    level = _clamp_int(level, 0, PS_TIMING_LEVELS - 1);
+    return g_timing[level].name;
+}
+
+void portscan_timing_preview(int level, StealthConfig *out) {
+    if (!out) return;
+    level = _clamp_int(level, 0, PS_TIMING_LEVELS - 1);
+    *out = (StealthConfig)STEALTH_CONFIG_DEFAULT;
+    out->timing_template     = level;
+    out->min_delay_ms        = g_timing[level].min_delay_ms;
+    out->max_delay_ms        = g_timing[level].max_delay_ms;
+    out->jitter_percent      = g_timing[level].jitter_percent;
+    out->max_retransmits     = g_timing[level].max_retransmits;
+    out->min_rate            = g_timing[level].min_rate;
+    out->max_rate            = g_timing[level].max_rate;
+}
+
+/* ---------- Sabit tablolar ---------- */
+static const int g_top_ports[PS_TOP_PORTS_COUNT] = {
+    7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111,
+    113, 119, 135, 139, 143, 144, 179, 199, 389, 427, 443, 444, 445, 465,
+    513, 514, 515, 543, 544, 548, 554, 587, 631, 646, 873, 990, 993, 995,
+    1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000,
+    2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009,
+    5051, 5060, 5101, 5190, 5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001,
+    6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443, 8888, 9100, 9999, 10000,
+    32768, 49152, 49153, 49154, 49155, 49156, 49157
+};
+
+static const int g_top_protocols[] = {
+    1, 2, 6, 17, 41, 47, 50, 51, 58, 89, 103, 113, 132
+};
+#define PS_TOP_PROTOCOL_COUNT ((int)(sizeof(g_top_protocols) / sizeof(g_top_protocols[0])))
+
+/* ---------- Public görüntüleme yardımcıları ---------- */
 const char *portscan_service_name(int port) {
     for (int i = 0; g_services[i].name; i++)
         if (g_services[i].port == port) return g_services[i].name;
@@ -1014,13 +1221,12 @@ const char *portscan_service_name(int port) {
 const char *portscan_guess_os(int ttl) {
     if (ttl <= 0)                return "Bilinmiyor";
     if (ttl <= 32)               return "OpenBSD/Solaris";
-    if (ttl <= 64  && ttl > 32)  return "Linux/Unix";
-    if (ttl <= 128 && ttl > 64)  return "Windows";
-    if (ttl <= 255 && ttl > 128) return "Network/Cisco";
+    if (ttl <= 64)               return "Linux/Unix";
+    if (ttl <= 128)              return "Windows";
+    if (ttl <= 255)              return "Network/Cisco";
     return "Bilinmiyor";
 }
 
-/* ========== Zafiyet sorgulama ========== */
 int portscan_lookup_vulns(const char *service, const char *version,
                           VulnerabilityNote *out, int max_vulns) {
     if (!service || !out || max_vulns <= 0) return 0;
@@ -1028,502 +1234,2382 @@ int portscan_lookup_vulns(const char *service, const char *version,
     for (int i = 0; g_vulndb[i].service != NULL && found < max_vulns; i++) {
         if (strcasecmp(g_vulndb[i].service, service) != 0) continue;
         int match = (g_vulndb[i].version_pattern == NULL) ? 1
-                    : (version && strstr(version, g_vulndb[i].version_pattern) != NULL);
+                    : (version && version[0] &&
+                       strstr(version, g_vulndb[i].version_pattern) != NULL);
         if (!match) continue;
-        strncpy(out[found].cve_id,        g_vulndb[i].cve,            sizeof(out[found].cve_id) - 1);
-        strncpy(out[found].description,   g_vulndb[i].desc,           sizeof(out[found].description) - 1);
-        strncpy(out[found].severity,      g_vulndb[i].severity,       sizeof(out[found].severity) - 1);
-        strncpy(out[found].recommendation,g_vulndb[i].recommendation, sizeof(out[found].recommendation) - 1);
+        strncpy(out[found].cve_id,         g_vulndb[i].cve,            sizeof(out[found].cve_id) - 1);
+        strncpy(out[found].description,    g_vulndb[i].desc,           sizeof(out[found].description) - 1);
+        strncpy(out[found].severity,       g_vulndb[i].severity,       sizeof(out[found].severity) - 1);
+        strncpy(out[found].recommendation, g_vulndb[i].recommendation, sizeof(out[found].recommendation) - 1);
         found++;
     }
     return found;
 }
 
-/* ========== TCP Connect Scan (ana motor) ========== */
-static int _tcp_connect_scan(uint32_t ip, int port,
-                             char *banner, int banner_sz,
-                             double *rtt, int *ttl,
-                             char *product, int product_sz) {
-    _smart_delay();
+const char *portscan_type_name(PortScanType type) {
+    switch (type) {
+    case PS_SCAN_CONNECT:   return "TCP Connect";
+    case PS_SCAN_SYN:       return "TCP SYN";
+    case PS_SCAN_FIN:       return "TCP FIN";
+    case PS_SCAN_NULL:      return "TCP NULL";
+    case PS_SCAN_XMAS:      return "TCP XMAS";
+    case PS_SCAN_ACK:       return "TCP ACK";
+    case PS_SCAN_WINDOW:    return "TCP Window";
+    case PS_SCAN_MAIMON:    return "TCP Maimon";
+    case PS_SCAN_UDP:       return "UDP";
+    case PS_SCAN_IP_PROTO:  return "IP Protocol";
+    default:                return "Bilinmiyor";
+    }
+}
 
-    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sock == INVALID_SOCKET) return 0;
+const char *portscan_status_name(PortStatus status) {
+    switch (status) {
+    case PORT_OPEN:          return "open";
+    case PORT_CLOSED:        return "closed";
+    case PORT_FILTERED:      return "filtered";
+    case PORT_OPEN_FILTERED: return "open|filtered";
+    case PORT_UNFILTERED:    return "unfiltered";
+    default:                 return "?";
+    }
+}
 
-    int fl = fcntl(sock, F_GETFL, 0);
-    fcntl(sock, F_SETFL, fl | O_NONBLOCK);
+const char *portscan_method_name(PsScanMethod method) {
+    switch (method) {
+    case PS_METHOD_CONNECT:  return "connect";
+    case PS_METHOD_RAW_IP:   return "raw-ip";
+    case PS_METHOD_RAW_L2:   return "raw-l2";
+    case PS_METHOD_UDP:      return "udp-raw";
+    case PS_METHOD_IP_PROTO: return "ip-proto";
+    default:                 return "none";
+    }
+}
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family      = AF_INET;
-    addr.sin_port        = htons((uint16_t)port);
-    addr.sin_addr.s_addr = ip;
+/* ---------- PortSpec yardımcıları ---------- */
+void portscan_spec_range(PortSpec *spec, int start_port, int end_port) {
+    if (!spec) return;
+    memset(spec, 0, sizeof(*spec));
+    spec->kind       = PS_SPEC_RANGE;
+    spec->start_port = start_port;
+    spec->end_port   = end_port;
+}
 
-    double t0 = _get_time_ms();
-    int rc = connect(sock, (struct sockaddr *)&addr, sizeof(addr));
-    if (rc != 0) {
-        if (errno != EINPROGRESS) { closesocket(sock); return 0; }
+void portscan_spec_top(PortSpec *spec, int top_count) {
+    if (!spec) return;
+    memset(spec, 0, sizeof(*spec));
+    spec->kind      = PS_SPEC_TOP;
+    spec->top_count = top_count;
+}
+
+void portscan_spec_list(PortSpec *spec, const int *ports, int count) {
+    if (!spec) return;
+    memset(spec, 0, sizeof(*spec));
+    spec->kind = PS_SPEC_LIST;
+    if (!ports || count <= 0) return;
+    if (count > PS_MAX_PORTS) count = PS_MAX_PORTS;
+    memcpy(spec->ports, ports, (size_t)count * sizeof(int));
+    spec->count = count;
+}
+
+/* "80,443,1000-2000,5876" -> sıralı/tekrarsız port listesi */
+int portscan_parse_ports(const char *text, PortSpec *out,
+                         char *err, size_t err_sz) {
+    if (!text || !out) {
+        PS_ERR("Port listesi boş");
+        return 0;
+    }
+    while (*text && isspace((unsigned char)*text)) text++;
+    if (!*text) {
+        PS_ERR("Port listesi boş");
+        return 0;
     }
 
-    /* Timeout: base + speed * 150 ms (turbo modda daha kısa) */
-    int tmo = PS_TIMEOUT_BASE + (g_stealth.scan_speed * 150);
-    struct pollfd pf = { sock, POLLOUT, 0 };
-    rc = poll(&pf, 1, tmo);
-    *rtt = _get_time_ms() - t0;
+    unsigned char *seen = (unsigned char *)calloc(65536, 1);
+    if (!seen) {
+        PS_ERR("Bellek yetersiz");
+        return 0;
+    }
 
-    if (rc <= 0) { closesocket(sock); return 0; }
+    const char *p = text;
+    int count = 0;
+    int ok = 1;
 
-    int err = 0; socklen_t el = sizeof(err);
-    getsockopt(sock, SOL_SOCKET, SO_ERROR, (char *)&err, &el);
-    if (err) { closesocket(sock); return 0; }
+    while (*p && ok) {
+        while (*p == ',' || isspace((unsigned char)*p)) p++;
+        if (!*p) break;
 
-    /* Bloklama moduna geri al + recv timeout */
-    fcntl(sock, F_SETFL, fl);
-    struct timeval rtv = { 1, 200000 };
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
-    u_long bm = 0; ioctl(sock, FIONBIO, &bm);
+        char *end = NULL;
+        errno = 0;
+        long a = strtol(p, &end, 10);
+        if (end == p || errno == ERANGE) {
+            PS_ERR("Geçersiz değer: '%.24s'", p);
+            ok = 0;
+            break;
+        }
+        if (a < 1 || a > 65535) {
+            PS_ERR("Port aralık dışı (1-65535): %ld", a);
+            ok = 0;
+            break;
+        }
+        p = end;
+        while (*p == ' ' || *p == '\t') p++;
 
-    /* Banner al */
-    if (banner && banner_sz > 0) {
-        banner[0] = '\0';
-        int n = recv(sock, banner, banner_sz - 1, 0);
-        if (n > 0) {
-            banner[n] = '\0';
-            for (int i = 0; banner[i]; i++)
-                if ((unsigned char)banner[i] < 32 && banner[i] != '\n' && banner[i] != '\r')
-                    banner[i] = '.';
-            if (product && product_sz > 0) {
-                const char *p;
-                if      ((p = strstr(banner, "SSH-")))    snprintf(product, product_sz, "%.60s", p);
-                else if ((p = strstr(banner, "220 ")))    snprintf(product, product_sz, "%.60s", p + 4);
-                else if ((p = strstr(banner, "Server:"))) snprintf(product, product_sz, "%.60s", p + 7);
-                else                                       snprintf(product, product_sz, "%.60s", banner);
+        long b = a;
+        if (*p == '-') {
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+            errno = 0;
+            b = strtol(p, &end, 10);
+            if (end == p || errno == ERANGE) {
+                PS_ERR("Geçersiz aralık bitişi: '%.24s'", p);
+                ok = 0;
+                break;
+            }
+            if (b < 1 || b > 65535) {
+                PS_ERR("Port aralık dışı (1-65535): %ld", b);
+                ok = 0;
+                break;
+            }
+            if (b < a) {
+                PS_ERR("Aralık ters: %ld-%ld", a, b);
+                ok = 0;
+                break;
+            }
+            p = end;
+        }
+
+        for (long q = a; q <= b; q++) {
+            if (!seen[q]) {
+                seen[q] = 1;
+                count++;
+                if (count > PS_MAX_PORTS) {
+                    PS_ERR("En fazla %d port destekleniyor", PS_MAX_PORTS);
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+        if (!ok) break;
+
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p && *p != ',') {
+            PS_ERR("Beklenmeyen karakter: '%c'", *p);
+            ok = 0;
+            break;
+        }
+    }
+
+    if (ok && count == 0) {
+        PS_ERR("Port listesi boş");
+        ok = 0;
+    }
+
+    if (ok) {
+        memset(out, 0, sizeof(*out));
+        out->kind = PS_SPEC_LIST;
+        for (int q = 1; q <= 65535; q++)
+            if (seen[q]) out->ports[out->count++] = q;
+    }
+    free(seen);
+    return ok;
+}
+
+/* ---------- Hedef genişletme (IP / CIDR / aralık) ---------- */
+static int _parse_ipv4_host(const char *s, uint32_t *out_host) {
+    struct in_addr a;
+    if (!s || inet_pton(AF_INET, s, &a) != 1) return 0;
+    *out_host = ntohl(a.s_addr);
+    return 1;
+}
+
+static int _add_target_ip(char out[][MAX_IP_LEN], int max, int *n, uint32_t host_ip) {
+    struct in_addr a;
+    a.s_addr = htonl(host_ip);
+    char buf[MAX_IP_LEN];
+    if (!inet_ntop(AF_INET, &a, buf, sizeof(buf))) return 0;
+    for (int i = 0; i < *n; i++)
+        if (strcmp(out[i], buf) == 0) return 1;   /* tekrarı yoksay */
+    if (*n >= max) return 0;
+    strncpy(out[*n], buf, MAX_IP_LEN - 1);
+    out[*n][MAX_IP_LEN - 1] = '\0';
+    (*n)++;
+    return 1;
+}
+
+int portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
+                            char *err, size_t err_sz) {
+    if (!text || !out || max <= 0) {
+        PS_ERR("Hedef listesi boş");
+        return -1;
+    }
+    int n = 0;
+    const char *p = text;
+
+    while (*p) {
+        while (*p == ',' || isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+
+        char tok[128];
+        int ti = 0;
+        while (*p && *p != ',' && !isspace((unsigned char)*p)) {
+            if (ti < (int)sizeof(tok) - 1) tok[ti++] = *p;
+            p++;
+        }
+        tok[ti] = '\0';
+        if (!tok[0]) continue;
+
+        char *slash = strchr(tok, '/');
+        char *dash  = strchr(tok, '-');
+
+        if (slash) {
+            *slash = '\0';
+            int prefix = atoi(slash + 1);
+            if (prefix < 0 || prefix > 32) {
+                PS_ERR("Geçersiz CIDR öneki: /%d", prefix);
+                return -1;
+            }
+            uint32_t base;
+            if (!_parse_ipv4_host(tok, &base)) {
+                PS_ERR("Geçersiz IP: '%s'", tok);
+                return -1;
+            }
+            uint32_t mask = (prefix == 0) ? 0u : (0xFFFFFFFFu << (32 - prefix));
+            uint32_t start = base & mask;
+            uint32_t end   = start | ~mask;
+            uint64_t total = (uint64_t)end - start + 1u;
+            if (total > (uint64_t)max || (uint64_t)n + total > (uint64_t)max) {
+                PS_ERR("CIDR çok büyük (en fazla %d hedef)", max);
+                return -1;
+            }
+            for (uint32_t ip = start; ; ip++) {
+                if (!_add_target_ip(out, max, &n, ip)) {
+                    PS_ERR("Hedef sınırı aşıldı (en fazla %d)", max);
+                    return -1;
+                }
+                if (ip == end) break;
+            }
+        } else if (dash) {
+            *dash = '\0';
+            uint32_t a, b;
+            if (!_parse_ipv4_host(tok, &a) || !_parse_ipv4_host(dash + 1, &b)) {
+                PS_ERR("Geçersiz IP aralığı: '%s-%s'", tok, dash + 1);
+                return -1;
+            }
+            if (b < a) {
+                PS_ERR("IP aralığı ters");
+                return -1;
+            }
+            uint64_t total = (uint64_t)b - a + 1u;
+            if (total > (uint64_t)max || (uint64_t)n + total > (uint64_t)max) {
+                PS_ERR("IP aralığı çok büyük (en fazla %d hedef)", max);
+                return -1;
+            }
+            for (uint32_t ip = a; ; ip++) {
+                if (!_add_target_ip(out, max, &n, ip)) {
+                    PS_ERR("Hedef sınırı aşıldı (en fazla %d)", max);
+                    return -1;
+                }
+                if (ip == b) break;
+            }
+        } else {
+            uint32_t base;
+            if (!_parse_ipv4_host(tok, &base)) {
+                PS_ERR("Geçersiz IP: '%s'", tok);
+                return -1;
+            }
+            if (!_add_target_ip(out, max, &n, base)) {
+                PS_ERR("Hedef sınırı aşıldı (en fazla %d)", max);
+                return -1;
             }
         }
     }
 
-    /* TTL al (Linux'ta) */
-    *ttl = 0;
-    {
-        int tv2 = 0; socklen_t tl = sizeof(tv2);
-        getsockopt(sock, IPPROTO_IP, IP_TTL, &tv2, &tl);
-        *ttl = tv2;
+    if (n == 0) {
+        PS_ERR("Hedef listesi boş");
+        return -1;
     }
-    closesocket(sock);
+    return n;
+}
+
+/* ---------- Token bucket pacer ---------- */
+static void _pacer_init(int max_rate, int min_rate) {
+    memset(&g_pacer, 0, sizeof(g_pacer));
+    platform_mutex_init(&g_pacer.lock);
+    g_pacer.rate = (max_rate > 0) ? (double)max_rate : 0.0;
+    /*
+     * min_rate tek başına bir tavan değildir; nmap'te olduğu gibi alt sınır
+     * davranışı _probe_delay() içinde gecikmeyi sınırlayarak uygulanır.
+     * Burada burst, max_rate'in ~100 ms'lik dilimine eşitlenir.
+     */
+    g_pacer.burst = (g_pacer.rate > 0.0) ? (g_pacer.rate * 0.1) : 0.0;
+    if (g_pacer.burst < 1.0) g_pacer.burst = 1.0;
+    g_pacer.tokens      = g_pacer.burst;
+    g_pacer.last_ms     = _get_time_ms();
+    g_pacer.win_start_ms= g_pacer.last_ms;
+    (void)min_rate;
+}
+
+static void _pacer_destroy(void) {
+    platform_mutex_destroy(&g_pacer.lock);
+}
+
+/*
+ * Saniyede gönderilecek paket sayısını max_rate ile sınırlayan gerçek
+ * token-bucket. Tüm hedef ve worker'lar aynı buck'ı paylaşır. Kilit yalnız
+ * token hesabı için kısa süre tutulur; bekleme kilit dışında yapılır.
+ */
+static void _pacer_take(PsWorker *w) {
+    if (g_pacer.rate <= 0.0) return;
+    for (;;) {
+        if (_cancelled(w)) return;
+        double wait_ms = 0.0;
+        platform_mutex_lock(&g_pacer.lock);
+        double now = _get_time_ms();
+        double elapsed = now - g_pacer.last_ms;
+        if (elapsed > 0.0) {
+            g_pacer.tokens += elapsed * g_pacer.rate / 1000.0;
+            if (g_pacer.tokens > g_pacer.burst) g_pacer.tokens = g_pacer.burst;
+            g_pacer.last_ms = now;
+        }
+        if (g_pacer.tokens >= 1.0) {
+            g_pacer.tokens -= 1.0;
+            g_pacer.sent++;
+            if (now - g_pacer.win_start_ms >= 1000.0) {
+                g_pacer.measured_pps =
+                    (double)g_pacer.sent * 1000.0 / (now - g_pacer.win_start_ms);
+                g_pacer.sent = 0;
+                g_pacer.win_start_ms = now;
+            }
+            platform_mutex_unlock(&g_pacer.lock);
+            return;
+        }
+        wait_ms = (1.0 - g_pacer.tokens) * 1000.0 / g_pacer.rate;
+        platform_mutex_unlock(&g_pacer.lock);
+
+        if (wait_ms < 1.0) wait_ms = 1.0;
+        if (wait_ms > 50.0) wait_ms = 50.0;
+        platform_sleep_ms((unsigned int)wait_ms);
+    }
+}
+
+/* ---------- Sonuç kaydı yönetimi ---------- */
+static void _free_results_ports(PortScanResults *r) {
+    if (!r) return;
+    free(r->ports);
+    r->ports = NULL;
+    r->ports_count = 0;
+    r->ports_capacity = 0;
+}
+
+static void _free_targets_locked(void) {
+    PsTargetRecord *t = g_targets;
+    while (t) {
+        PsTargetRecord *next = t->next;
+        _free_results_ports(&t->data);
+        platform_mutex_destroy(&t->lock);
+        platform_mutex_destroy(&t->rtt_lock);
+        free(t);
+        t = next;
+    }
+    g_targets = NULL;
+    g_target_count = 0;
+}
+
+/* Çağıran, kayıt kilidini tutmalıdır. */
+static int _ensure_capacity(PortScanResults *d, int need) {
+    if (need <= d->ports_capacity) return 1;
+    if (need > PS_MAX_RESULTS) return 0;
+    int cap = d->ports_capacity > 0 ? d->ports_capacity : 32;
+    while (cap < need) cap *= 2;
+    if (cap > PS_MAX_RESULTS) cap = PS_MAX_RESULTS;
+    if (cap < need) return 0;
+    PortResult *np = (PortResult *)realloc(d->ports,
+                                           (size_t)cap * sizeof(PortResult));
+    if (!np) return 0;
+    d->ports = np;
+    d->ports_capacity = cap;
     return 1;
 }
 
-/* ========== SYN / Stealth Scan (raw socket, sadece Linux) ========== */
-static uint16_t _cksum(void *buf, int len) {
-    uint32_t s = 0; uint16_t *p = (uint16_t *)buf;
+/* PortResult hazırlandıktan SONRA çağrılır; kilit yalnız veri içindir. */
+static void _record_probe(PsWorker *w, int port, const PortResult *pr, int status) {
+    PsTargetRecord *rec = w->rec;
+    int interesting = (status == PORT_OPEN || status == PORT_OPEN_FILTERED ||
+                       status == PORT_UNFILTERED);
+
+    platform_mutex_lock(&rec->lock);
+    PortScanResults *d = &rec->data;
+    d->total_scanned++;
+
+    switch (status) {
+    case PORT_OPEN:          d->open_count++;          break;
+    case PORT_CLOSED:        d->closed_count++;        break;
+    case PORT_FILTERED:      d->filtered_count++;      break;
+    case PORT_OPEN_FILTERED:d->open_filtered_count++;  break;
+    case PORT_UNFILTERED:    d->unfiltered_count++;    break;
+    default: break;
+    }
+
+    if (interesting) {
+        if (_ensure_capacity(d, d->ports_count + 1)) {
+            d->ports[d->ports_count] = *pr;
+            d->ports[d->ports_count].port = port;
+            d->ports[d->ports_count].status = (PortStatus)status;
+            d->ports_count++;
+        } else {
+            d->results_overflow++;
+        }
+    }
+
+    if (pr->ttl > 0 && d->os_guess[0] == '\0') {
+        strncpy(d->os_guess, portscan_guess_os(pr->ttl), sizeof(d->os_guess) - 1);
+        d->os_confidence = 60;
+    }
+    if (w->degraded)
+        d->degraded_mask |= w->degraded;
+    if (w->sd->stealth.spoof_mac_enabled && w->l2_ready)
+        d->mac_spoof_used = 1;
+    if (w->sd->stealth.fragment_ip) d->fragmented = 1;
+
+    d->generation++;
+    platform_mutex_unlock(&rec->lock);
+}
+
+/* ---------- Adaptif RTT (Jacobson/Karels) ---------- */
+static void _note_rtt(PsTargetRecord *rec, double rtt_ms) {
+    if (rtt_ms <= 0.0 || rtt_ms > 60000.0) return;
+    platform_mutex_lock(&rec->rtt_lock);
+    if (rec->rtt_samples == 0) {
+        rec->srtt_ms   = rtt_ms;
+        rec->rttvar_ms = rtt_ms / 2.0;
+    } else {
+        double diff = fabs(rec->srtt_ms - rtt_ms);
+        rec->rttvar_ms = 0.75 * rec->rttvar_ms + 0.25 * diff;
+        rec->srtt_ms   = 0.875 * rec->srtt_ms + 0.125 * rtt_ms;
+    }
+    if (rec->rtt_samples < 1000000) rec->rtt_samples++;
+    platform_mutex_unlock(&rec->rtt_lock);
+}
+
+static int _timeout_ms(PsWorker *w) {
+    int base = (int)(PS_TIMEOUT_BASE * w->tm.timeout_mult);
+    if (base < 50) base = 50;
+
+    if (!w->sd->stealth.adaptive_timeout) return base;
+
+    platform_mutex_lock(&w->rec->rtt_lock);
+    int samples = w->rec->rtt_samples;
+    double srtt = w->rec->srtt_ms;
+    double var  = w->rec->rttvar_ms;
+    platform_mutex_unlock(&w->rec->rtt_lock);
+
+    if (samples < 2) return base;
+    double t = srtt + 4.0 * var + 10.0;
+    if (t < (double)w->tm.min_timeout_ms) t = w->tm.min_timeout_ms;
+    if (t > (double)base * 2.0) t = (double)base * 2.0;
+    return (int)t;
+}
+
+/* ---------- Gecikme / iptal edilebilir bekleme ---------- */
+static int _sleep_cancel(int ms, PsWorker *w) {
+    while (ms > 0) {
+        if (_cancelled(w)) return 0;
+        int chunk = ms > 100 ? 100 : ms;
+        platform_sleep_ms((unsigned int)chunk);
+        ms -= chunk;
+    }
+    return 1;
+}
+
+/*
+ * Template gecikmesi + jitter. min_rate verilmişse gecikme, worker sayısı
+ * dikkate alınarak toplam hızın alt sınırın altına düşmeyeceği şekilde
+ * sınırlandırılır: nthreads * 1000 / delay >= min_rate.
+ */
+static void _probe_delay(PsWorker *w) {
+    int d = w->tm.min_delay_ms;
+    if (w->tm.max_delay_ms > w->tm.min_delay_ms) {
+        int span = w->tm.max_delay_ms - w->tm.min_delay_ms;
+        d += _rng_range(&w->seed, 0, span);
+    }
+    if (w->tm.jitter_percent > 0 && d > 0) {
+        int jmax = (int)((int64_t)d * w->tm.jitter_percent / 100);
+        if (jmax > 0) d += _rng_range(&w->seed, 0, jmax);
+    }
+    if (w->tm.min_rate > 0 && w->nthreads > 0 && d > 0) {
+        int cap = (int)((int64_t)w->nthreads * 1000 / w->tm.min_rate);
+        if (cap < 0) cap = 0;
+        if (d > cap) d = cap;
+    }
+    if (d > 0) _sleep_cancel(d, w);
+}
+
+/* ---------- Checksum ---------- */
+static uint16_t _cksum(const void *buf, int len) {
+    uint32_t s = 0;
+    const uint16_t *p = (const uint16_t *)buf;
     while (len > 1) { s += *p++; len -= 2; }
-    if (len) s += *(uint8_t *)p;
+    if (len) s += *(const uint8_t *)p;
     while (s >> 16) s = (s & 0xFFFF) + (s >> 16);
     return (uint16_t)~s;
 }
 
+/* ---------- Paket inşası ---------- */
+static int _build_tcp4(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport,
+                       uint8_t flags, uint32_t seq, uint8_t ttl, uint16_t ipid,
+                       unsigned char *out, int out_sz) {
+    if (out_sz < 40) return 0;
+    memset(out, 0, 40);
+    struct iphdr  *ip  = (struct iphdr *)out;
+    struct tcphdr *tcp = (struct tcphdr *)(out + 20);
+
+    ip->version  = 4;
+    ip->ihl      = 5;
+    ip->tot_len  = htons(40);
+    ip->id       = htons(ipid);
+    ip->ttl      = ttl;
+    ip->protocol = IPPROTO_TCP;
+    ip->saddr    = src;
+    ip->daddr    = dst;
+
+    tcp->source = htons(sport);
+    tcp->dest   = htons(dport);
+    tcp->seq    = htonl(seq);
+    tcp->doff   = 5;
+    tcp->window = htons(65535);
+    if (flags & TF_SYN) tcp->syn = 1;
+    if (flags & TF_FIN) tcp->fin = 1;
+    if (flags & TF_RST) tcp->rst = 1;
+    if (flags & TF_ACK) tcp->ack = 1;
+    if (flags & TF_PSH) tcp->psh = 1;
+    if (flags & TF_URG) tcp->urg = 1;
+
+    struct {
+        uint32_t s, d;
+        uint8_t  z, p;
+        uint16_t l;
+    } __attribute__((packed)) ph;
+    ph.s = src; ph.d = dst; ph.z = 0; ph.p = IPPROTO_TCP; ph.l = htons(20);
+
+    unsigned char cb[32];
+    memcpy(cb, &ph, 12);
+    memcpy(cb + 12, tcp, 20);
+    tcp->check = _cksum(cb, 32);
+    return 40;
+}
+
+static int _build_udp4(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport,
+                       const unsigned char *payload, int payload_len,
+                       uint8_t ttl, unsigned char *out, int out_sz) {
+    int udp_len = 8 + payload_len;
+    int total   = 20 + udp_len;
+    if (out_sz < total || udp_len > 65507) return 0;
+    memset(out, 0, (size_t)total);
+
+    struct iphdr  *ip  = (struct iphdr *)out;
+    struct udphdr *udp = (struct udphdr *)(out + 20);
+
+    ip->version  = 4;
+    ip->ihl      = 5;
+    ip->tot_len  = htons((uint16_t)total);
+    {
+        uint32_t rid_seed = (uint32_t)_get_time_ms() ^ (uint32_t)(uintptr_t)out;
+        ip->id = htons((uint16_t)_rng_next(&rid_seed));
+    }
+    ip->ttl      = ttl;
+    ip->protocol = IPPROTO_UDP;
+    ip->saddr    = src;
+    ip->daddr    = dst;
+
+    udp->source = htons(sport);
+    udp->dest   = htons(dport);
+    udp->len    = htons((uint16_t)udp_len);
+    if (payload_len > 0 && payload)
+        memcpy(out + 28, payload, (size_t)payload_len);
+
+    struct {
+        uint32_t s, d;
+        uint8_t  z, p;
+        uint16_t l;
+    } __attribute__((packed)) ph;
+    ph.s = src; ph.d = dst; ph.z = 0; ph.p = IPPROTO_UDP;
+    ph.l = htons((uint16_t)udp_len);
+
+    unsigned char cb[12 + 8 + 64];
+    if (udp_len > (int)sizeof(cb) - 12) return 0;
+    memcpy(cb, &ph, 12);
+    memcpy(cb + 12, udp, (size_t)udp_len);
+    uint16_t c = _cksum(cb, 12 + udp_len);
+    udp->check = (c == 0) ? 0xFFFF : c;
+    return total;
+}
+
+static int _build_ip4(uint32_t src, uint32_t dst, uint8_t proto, const unsigned char *payload,
+                      int payload_len, uint8_t ttl, unsigned char *out, int out_sz) {
+    int total = 20 + payload_len;
+    if (out_sz < total) return 0;
+    memset(out, 0, (size_t)total);
+    struct iphdr *ip = (struct iphdr *)out;
+    ip->version  = 4;
+    ip->ihl      = 5;
+    ip->tot_len  = htons((uint16_t)total);
+    {
+        uint32_t rid_seed = (uint32_t)_get_time_ms() ^ (uint32_t)(uintptr_t)out;
+        ip->id = htons((uint16_t)_rng_next(&rid_seed));
+    }
+    ip->ttl      = ttl;
+    ip->protocol = proto;
+    ip->saddr    = src;
+    ip->daddr    = dst;
+    if (payload_len > 0 && payload)
+        memcpy(out + 20, payload, (size_t)payload_len);
+    return total;
+}
+
+/* ---------- Yerel arayüz / MAC yardımcıları ---------- */
 static uint32_t _local_ip(void) {
-    int s = socket(AF_INET, SOCK_DGRAM, 0); if (s < 0) return 0;
-    struct sockaddr_in d; memset(&d, 0, sizeof(d));
-    d.sin_family = AF_INET; d.sin_port = htons(80);
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return 0;
+    struct sockaddr_in d;
+    memset(&d, 0, sizeof(d));
+    d.sin_family = AF_INET;
+    d.sin_port = htons(80);
     inet_pton(AF_INET, "8.8.8.8", &d.sin_addr);
-    connect(s, (struct sockaddr *)&d, sizeof(d));
-    struct sockaddr_in l; socklen_t ln = sizeof(l);
-    getsockname(s, (struct sockaddr *)&l, &ln);
+    uint32_t ip = 0;
+    if (connect(s, (struct sockaddr *)&d, sizeof(d)) == 0) {
+        struct sockaddr_in l;
+        socklen_t ln = sizeof(l);
+        if (getsockname(s, (struct sockaddr *)&l, &ln) == 0)
+            ip = l.sin_addr.s_addr;
+    }
     close(s);
-    return l.sin_addr.s_addr;
+    return ip;
 }
 
-/* tcp_flags: TF_SYN / TF_FIN / TF_ACK vs. bileşimleri
-   frag: 0=normal, 1=IP fragmentasyonlu
-   Dönüş: 1=açık, 0=kapalı/filtrelenmiş, 2=filtrelenmiş(zaman aşımı) */
-static int _raw_tcp_scan(uint32_t target_ip, int port, int tcp_flags, int frag,
-                         double *rtt, int *ttl) {
-    _smart_delay();
-
-    int rs = socket(AF_INET, SOCK_RAW, IPPROTO_RAW);
-    int rr = socket(AF_INET, SOCK_RAW, IPPROTO_TCP);
-    if (rs < 0 || rr < 0) {
-        /* raw socket yoksa connect scan'e düş */
-        char b[4]; return _tcp_connect_scan(target_ip, port, b, 4, rtt, ttl, NULL, 0);
+static int _mac_from_iface(const char *ifname, uint8_t mac[6]) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return 0;
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    strncpy(ifr.ifr_name, ifname, IFNAMSIZ - 1);
+    int ok = 0;
+    if (ioctl(s, SIOCGIFHWADDR, &ifr) == 0) {
+        memcpy(mac, ifr.ifr_hwaddr.sa_data, 6);
+        ok = 1;
     }
-    int on = 1; setsockopt(rs, IPPROTO_IP, IP_HDRINCL, &on, sizeof(on));
-    struct timeval tv = { PS_TIMEOUT_BASE / 1000, 0 };
-    setsockopt(rr, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    close(s);
+    return ok;
+}
 
-    uint32_t src = _local_ip();
-    uint16_t sp  = (uint16_t)(1024 + rand() % 64511);
-    int ttlv     = _rand_range(g_stealth.ttl_min, g_stealth.ttl_max);
+static int _local_ip_iface(uint32_t *ip_out, char *ifname, size_t ifname_sz,
+                           uint8_t mac[6]) {
+    uint32_t want = _local_ip();
+    struct ifaddrs *ifa = NULL;
+    if (getifaddrs(&ifa) != 0) return 0;
 
-    if (!frag) {
-        /* Normal SYN/FIN/ACK paketi */
-        char pkt[40]; memset(pkt, 0, 40);
-        struct iphdr  *iph  = (struct iphdr *)pkt;
-        struct tcphdr *tcph = (struct tcphdr *)(pkt + 20);
-        iph->ihl = 5; iph->version = 4; iph->tot_len = htons(40);
-        iph->id = htons((uint16_t)rand());
-        iph->ttl = ttlv; iph->protocol = IPPROTO_TCP;
-        iph->saddr = src; iph->daddr = target_ip;
-        tcph->source = htons(sp); tcph->dest = htons((uint16_t)port);
-        tcph->seq  = htonl((uint32_t)rand()); tcph->doff = 5;
-        tcph->syn  = (tcp_flags & TF_SYN) ? 1 : 0;
-        tcph->fin  = (tcp_flags & TF_FIN) ? 1 : 0;
-        tcph->rst  = (tcp_flags & TF_RST) ? 1 : 0;
-        tcph->ack  = (tcp_flags & TF_ACK) ? 1 : 0;
-        tcph->psh  = (tcp_flags & TF_PSH) ? 1 : 0;
-        tcph->urg  = (tcp_flags & TF_URG) ? 1 : 0;
-        tcph->window = htons(65535);
-        /* Pseudo-header checksum */
-        struct { uint32_t s, d; uint8_t z, p; uint16_t l; } __attribute__((packed)) ph;
-        ph.s = src; ph.d = target_ip; ph.z = 0; ph.p = IPPROTO_TCP; ph.l = htons(20);
-        char cb[32]; memcpy(cb, &ph, 12); memcpy(cb + 12, tcph, 20);
-        tcph->check = _cksum(cb, 32);
-
-        struct sockaddr_in da; memset(&da, 0, sizeof(da));
-        da.sin_family = AF_INET; da.sin_addr.s_addr = target_ip;
-        double t0 = _get_time_ms();
-        sendto(rs, pkt, 40, 0, (struct sockaddr *)&da, sizeof(da));
-
-        char rbuf[512];
-        while (1) {
-            int n = recv(rr, rbuf, sizeof(rbuf), 0);
-            *rtt = _get_time_ms() - t0;
-            if (n < 40 || *rtt > PS_TIMEOUT_BASE + 500) break;
-            struct iphdr  *rip  = (struct iphdr *)rbuf;
-            int ihl = rip->ihl * 4; if (n < ihl + 20) continue;
-            struct tcphdr *rtcp = (struct tcphdr *)(rbuf + ihl);
-            if (rip->saddr != target_ip ||
-                ntohs(rtcp->source) != (uint16_t)port ||
-                ntohs(rtcp->dest)   != sp) continue;
-            *ttl = rip->ttl;
-            if ((tcp_flags & TF_SYN) && rtcp->syn && rtcp->ack) { close(rs); close(rr); return 1; }
-            if ((tcp_flags & TF_ACK) && rtcp->rst) { close(rs); close(rr); return ntohs(rtcp->window) > 0 ? 1 : 0; }
-            if (rtcp->rst) { close(rs); close(rr); return 0; }
+    int found = 0;
+    const char *fallback = NULL;
+    for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
+        if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+        struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
+        if (want != 0 && sin->sin_addr.s_addr == want) {
+            strncpy(ifname, p->ifa_name, ifname_sz - 1);
+            ifname[ifname_sz - 1] = '\0';
+            *ip_out = sin->sin_addr.s_addr;
+            found = 1;
+            break;
         }
-        close(rs); close(rr);
-        /* FIN/NULL/Xmas: zaman aşımı → filtrelenmiş */
-        if (!(tcp_flags & (TF_SYN | TF_ACK)) && *rtt >= PS_TIMEOUT_BASE) return 2;
-        return 0;
-    } else {
-        /* Fragmentasyonlu SYN — 2 parça */
-        uint16_t frag_id = (uint16_t)rand();
-        char f1[28]; memset(f1, 0, 28);
-        struct iphdr *ip1 = (struct iphdr *)f1;
-        ip1->ihl = 5; ip1->version = 4; ip1->tot_len = htons(28);
-        ip1->id = htons(frag_id); ip1->frag_off = htons(0x2000);
-        ip1->ttl = ttlv; ip1->protocol = IPPROTO_TCP;
-        ip1->saddr = src; ip1->daddr = target_ip;
-        struct tcphdr *t1 = (struct tcphdr *)(f1 + 20);
-        t1->source = htons(sp); t1->dest = htons((uint16_t)port);
-        t1->seq = htonl((uint32_t)rand()); t1->doff = 5;
-        t1->syn = 1; t1->window = htons(65535);
-
-        char f2[32]; memset(f2, 0, 32);
-        struct iphdr *ip2 = (struct iphdr *)f2;
-        ip2->ihl = 5; ip2->version = 4; ip2->tot_len = htons(32);
-        ip2->id = htons(frag_id); ip2->frag_off = htons(1);
-        ip2->ttl = ttlv; ip2->protocol = IPPROTO_TCP;
-        ip2->saddr = src; ip2->daddr = target_ip;
-        uint16_t *fw = (uint16_t *)(f2 + 24); *fw = htons((1 << 9) | 65535);
-        struct { uint32_t s, d; uint8_t z, p; uint16_t l; } __attribute__((packed)) ph;
-        ph.s = src; ph.d = target_ip; ph.z = 0; ph.p = IPPROTO_TCP; ph.l = htons(20);
-        char cb[24]; memcpy(cb, &ph, 12); memset(cb + 12, 0, 4);
-        memcpy(cb + 12, f2 + 24, 8);
-        uint16_t chk = _cksum(cb, 20); memcpy(f2 + 30, &chk, 2);
-
-        struct sockaddr_in da; memset(&da, 0, sizeof(da));
-        da.sin_family = AF_INET; da.sin_addr.s_addr = target_ip;
-        double t0 = _get_time_ms();
-        sendto(rs, f1, 28, 0, (struct sockaddr *)&da, sizeof(da));
-        platform_sleep_ms(5);
-        sendto(rs, f2, 32, 0, (struct sockaddr *)&da, sizeof(da));
-
-        char rbuf[512];
-        while (1) {
-            int n = recv(rr, rbuf, sizeof(rbuf), 0);
-            *rtt = _get_time_ms() - t0;
-            if (n < 40 || *rtt > PS_TIMEOUT_BASE + 500) break;
-            struct iphdr  *rip  = (struct iphdr *)rbuf;
-            int ihl = rip->ihl * 4; if (n < ihl + 20) continue;
-            struct tcphdr *rtcp = (struct tcphdr *)(rbuf + ihl);
-            if (rip->saddr != target_ip ||
-                ntohs(rtcp->source) != (uint16_t)port ||
-                ntohs(rtcp->dest)   != sp) continue;
-            *ttl = rip->ttl;
-            if (rtcp->syn && rtcp->ack) { close(rs); close(rr); return 1; }
-            if (rtcp->rst)              { close(rs); close(rr); return 0; }
-        }
-        close(rs); close(rr);
-        return 0;
+        if (!fallback && sin->sin_addr.s_addr != htonl(INADDR_LOOPBACK) &&
+            (p->ifa_flags & IFF_UP))
+            fallback = p->ifa_name;
     }
+    if (!found && fallback) {
+        strncpy(ifname, fallback, ifname_sz - 1);
+        ifname[ifname_sz - 1] = '\0';
+        for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
+            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+            if (strcmp(p->ifa_name, ifname) == 0) {
+                struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
+                *ip_out = sin->sin_addr.s_addr;
+                found = 1;
+                break;
+            }
+        }
+    }
+    freeifaddrs(ifa);
+    if (!found) return 0;
+    if (!_mac_from_iface(ifname, mac)) return 0;
+    return 1;
 }
 
-/* ========== UDP Scan ========== */
-static int _udp_scan(uint32_t ip, int port, double *rtt) {
-    _smart_delay();
-    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) return 0;
-    struct sockaddr_in a; memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port);
-    a.sin_addr.s_addr = ip;
-    struct timeval tv = { 2, 0 };
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    char probe[8] = {0};
-    double t0 = _get_time_ms();
-    sendto(s, probe, 8, 0, (struct sockaddr *)&a, sizeof(a));
-    char buf[256]; struct sockaddr_in fr; socklen_t fl = sizeof(fr);
-    int n = recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *)&fr, &fl);
-    *rtt = _get_time_ms() - t0;
-    closesocket(s);
-    return (n > 0) ? 1 : 0;
+static int _parse_mac(const char *s, uint8_t mac[6]) {
+    unsigned int v[6];
+    if (!s || sscanf(s, "%x:%x:%x:%x:%x:%x",
+                     &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6)
+        return 0;
+    for (int i = 0; i < 6; i++) {
+        if (v[i] > 255) return 0;
+        mac[i] = (uint8_t)v[i];
+    }
+    return 1;
 }
 
-/* ========== Worker thread ========== */
+static int _mac_for_ip(const char *ip, uint8_t mac[6]) {
+    FILE *f = fopen("/proc/net/arp", "r");
+    if (!f) return 0;
+    char line[256];
+    int ok = 0;
+    if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }
+    while (fgets(line, sizeof(line), f)) {
+        char sip[64], hw[64], mask[64], dev[64];
+        unsigned int hwtype = 0, flags = 0;
+        if (sscanf(line, "%63s %x %x %63s %63s %63s",
+                   sip, &hwtype, &flags, hw, mask, dev) == 6) {
+            if (strcmp(sip, ip) == 0 && _parse_mac(hw, mac)) { ok = 1; break; }
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+static int _default_gateway_ip(char *out, size_t out_sz) {
+    FILE *f = fopen("/proc/net/route", "r");
+    if (!f) return 0;
+    char line[256];
+    int ok = 0;
+    if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }
+    while (fgets(line, sizeof(line), f)) {
+        char iface[32];
+        unsigned long dest = 0, gw = 0, flags = 0;
+        if (sscanf(line, "%31s %lx %lx %lx", iface, &dest, &gw, &flags) == 4) {
+            if (dest == 0 && (flags & 0x2)) {
+                struct in_addr a;
+                a.s_addr = (uint32_t)gw;
+                if (inet_ntop(AF_INET, &a, out, out_sz)) { ok = 1; break; }
+            }
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+/* ---------- L2 (AF_PACKET) gönderim ---------- */
 typedef struct {
-    uint32_t    ip;
-    int        *ports;
-    int         cnt;
-    PortScanType type;
-} WorkerData;
+    uint8_t  dst[6];
+    uint8_t  src[6];
+    uint16_t proto;
+} __attribute__((packed)) PsEthHdr;
 
-static void *_worker(void *arg) {
-    WorkerData *w = (WorkerData *)arg;
+static int _l2_open(PsWorker *w) {
+    uint8_t mac[6];
+    char ifname[IFNAMSIZ] = {0};
+    if (!_local_ip_iface(&w->src_ip, ifname, sizeof(ifname), mac)) return 0;
+    memcpy(w->src_mac, mac, 6);
 
-    for (int i = 0; i < w->cnt && g_scanner_running; i++) {
-        int port = w->ports[i];
-        char banner[PS_MAX_BANNER] = {0}, product[64] = {0};
-        double rtt = 0.0; int ttl = 0, st = 0;
-
-        switch (w->type) {
-        case PS_SCAN_CONNECT:
-            st = _tcp_connect_scan(w->ip, port, banner, sizeof(banner), &rtt, &ttl, product, sizeof(product));
-            break;
-        case PS_SCAN_SYN:      st = _raw_tcp_scan(w->ip, port, TF_SYN,              0, &rtt, &ttl); break;
-        case PS_SCAN_SYN_FRAG: st = _raw_tcp_scan(w->ip, port, TF_SYN,              1, &rtt, &ttl); break;
-        case PS_SCAN_FIN:      st = _raw_tcp_scan(w->ip, port, TF_FIN,              0, &rtt, &ttl); break;
-        case PS_SCAN_NULL:     st = _raw_tcp_scan(w->ip, port, 0,                   0, &rtt, &ttl); break;
-        case PS_SCAN_XMAS:     st = _raw_tcp_scan(w->ip, port, TF_FIN|TF_URG|TF_PSH,0, &rtt, &ttl); break;
-        case PS_SCAN_ACK:      st = _raw_tcp_scan(w->ip, port, TF_ACK,              0, &rtt, &ttl); break;
-        case PS_SCAN_WINDOW:   st = _raw_tcp_scan(w->ip, port, TF_ACK,              0, &rtt, &ttl); break;
-        case PS_SCAN_MAIMON:   st = _raw_tcp_scan(w->ip, port, TF_FIN|TF_ACK,       0, &rtt, &ttl); break;
-        case PS_SCAN_UDP: st = _udp_scan(w->ip, port, &rtt); break;
-        default:
-            st = _tcp_connect_scan(w->ip, port, banner, sizeof(banner), &rtt, &ttl, product, sizeof(product));
-            break;
+    if (!_mac_for_ip(w->rec->target_ip, w->dst_mac)) {
+        char gw[MAX_IP_LEN];
+        if (_default_gateway_ip(gw, sizeof(gw)) && _mac_for_ip(gw, w->dst_mac)) {
+            /* hedef uzak ağda: gateway MAC'i kullan */
+        } else {
+            memset(w->dst_mac, 0xFF, 6);
+            w->degraded |= PS_DEGRADE_MAC;
         }
-
-        platform_mutex_lock(&g_results.lock);
-        if (st > 0 && g_results.open_count < PS_MAX_RESULTS) {
-            PortResult *pr = &g_results.ports[g_results.open_count];
-            memset(pr, 0, sizeof(PortResult));
-            pr->port   = port;
-            pr->status = (st == 1) ? PORT_OPEN : PORT_FILTERED;
-            strncpy(pr->service, portscan_service_name(port), sizeof(pr->service) - 1);
-            strncpy(pr->banner,  banner,  sizeof(pr->banner)  - 1);
-            if (*product) strncpy(pr->product, product, sizeof(pr->product) - 1);
-            pr->rtt_ms = rtt; pr->ttl = ttl;
-
-            /* OS tahmini (ilk TTL'den) */
-            if (ttl > 0 && !g_results.os_guess[0]) {
-                strncpy(g_results.os_guess, portscan_guess_os(ttl), sizeof(g_results.os_guess) - 1);
-                g_results.os_confidence = 60;
-            }
-
-            /* SSL algılama */
-            static const int ssl_ports[] = { 443,8443,993,995,465,636,2376,5986,0 };
-            for (const int *sp = ssl_ports; *sp; sp++)
-                if (port == *sp) { pr->is_ssl = 1; break; }
-            if (!pr->is_ssl && (strstr(banner,"SSL") || strstr(banner,"TLS")))
-                pr->is_ssl = 1;
-
-            /* Versiyon çıkar (SSH) */
-            if (strstr(product, "SSH-")) {
-                char *v = product + 4;
-                char *sep = strchr(v, ' ');
-                if (sep) *sep = '\0';
-                strncpy(pr->version, v, sizeof(pr->version) - 1);
-            }
-
-            pr->vuln_count = portscan_lookup_vulns(pr->service, pr->version, pr->vulns, 8);
-            g_results.open_count++;
-        } else if (st == 0) {
-            g_results.closed_count++;
-        }
-        g_results.total_scanned++;
-        platform_mutex_unlock(&g_results.lock);
     }
 
-    free(w->ports);
-    free(w);
+    w->spoof_mac[0] = (uint8_t)((_rng_next(&w->seed) & 0xFC) | 0x02);
+    for (int i = 1; i < 6; i++)
+        w->spoof_mac[i] = (uint8_t)_rng_next(&w->seed);
+
+    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_IP));
+    if (fd < 0) return 0;
+
+    memset(&w->l2_addr, 0, sizeof(w->l2_addr));
+    w->l2_addr.sll_family   = AF_PACKET;
+    w->l2_addr.sll_protocol = htons(ETH_P_IP);
+    w->l2_addr.sll_ifindex  = (int)if_nametoindex(ifname);
+    if (w->l2_addr.sll_ifindex == 0 ||
+        bind(fd, (struct sockaddr *)&w->l2_addr, sizeof(w->l2_addr)) < 0) {
+        close(fd);
+        return 0;
+    }
+    w->l2 = fd;
+    return 1;
+}
+
+static int _l2_send_one(PsWorker *w, const unsigned char *pkt, int len,
+                        const uint8_t src_mac[6]) {
+    unsigned char frame[14 + 1600];
+    if (len <= 0 || len > 1600) return -1;
+
+    ((struct iphdr *)pkt)->check = 0;
+    ((struct iphdr *)pkt)->check = _cksum(pkt, 20);
+
+    PsEthHdr *eth = (PsEthHdr *)frame;
+    memcpy(eth->dst, w->dst_mac, 6);
+    memcpy(eth->src, src_mac, 6);
+    eth->proto = htons(ETH_P_IP);
+    memcpy(frame + 14, pkt, (size_t)len);
+
+    ssize_t n = sendto(w->l2, frame, (size_t)(14 + len), 0,
+                       (struct sockaddr *)&w->l2_addr, sizeof(w->l2_addr));
+    if (n < 0) return -1;
+    atomic_fetch_add(&w->rec->packets_sent, 1);
+    return 0;
+}
+
+static int _l2_send(PsWorker *w, unsigned char *pkt, int len, int frag) {
+    if (!w->l2_ready || w->l2 < 0) return -1;
+    const uint8_t *sm = w->sd->stealth.spoof_mac_enabled ? w->spoof_mac : w->src_mac;
+
+    if (!frag || len <= 28)
+        return _l2_send_one(w, pkt, len, sm);
+
+    /* İki parça: ilk 8 bayt (offset 0, MF), kalan (offset 1) */
+    unsigned char f1[28];
+    memcpy(f1, pkt, 28);
+    struct iphdr *i1 = (struct iphdr *)f1;
+    i1->tot_len  = htons(28);
+    i1->frag_off = htons(0x2000);
+    i1->check    = 0;
+
+    unsigned char f2[1600];
+    int rest = len - 28;
+    memcpy(f2, pkt, 20);
+    memcpy(f2 + 20, pkt + 28, (size_t)rest);
+    struct iphdr *i2 = (struct iphdr *)f2;
+    i2->tot_len  = htons((uint16_t)(20 + rest));
+    i2->frag_off = htons(1);
+    i2->check    = 0;
+
+    if (_l2_send_one(w, f1, 28, sm) < 0) return -1;
+    platform_sleep_ms(1);
+    return _l2_send_one(w, f2, 20 + rest, sm);
+}
+
+/* ---------- Raw IP gönderim (fragmentasyon dahil) ---------- */
+static int _send_frags_raw(PsWorker *w, const unsigned char *pkt, int len) {
+    struct iphdr *o = (struct iphdr *)pkt;
+    uint32_t dst = o->daddr;
+
+    unsigned char f1[28];
+    memcpy(f1, pkt, 28);
+    struct iphdr *i1 = (struct iphdr *)f1;
+    i1->tot_len  = htons(28);
+    i1->frag_off = htons(0x2000);
+    i1->check    = 0;
+    i1->check    = _cksum(f1, 20);
+
+    unsigned char f2[1600];
+    int rest = len - 28;
+    memcpy(f2, pkt, 20);
+    memcpy(f2 + 20, pkt + 28, (size_t)rest);
+    struct iphdr *i2 = (struct iphdr *)f2;
+    i2->tot_len  = htons((uint16_t)(20 + rest));
+    i2->frag_off = htons(1);
+    i2->check    = 0;
+    i2->check    = _cksum(f2, 20);
+
+    struct sockaddr_in da;
+    memset(&da, 0, sizeof(da));
+    da.sin_family = AF_INET;
+    da.sin_addr.s_addr = dst;
+
+    if (sendto(w->raw_send, f1, 28, 0, (struct sockaddr *)&da, sizeof(da)) < 0)
+        return -1;
+    atomic_fetch_add(&w->rec->packets_sent, 1);
+    platform_sleep_ms(1);
+    if (sendto(w->raw_send, f2, 20 + rest, 0,
+               (struct sockaddr *)&da, sizeof(da)) < 0)
+        return -1;
+    atomic_fetch_add(&w->rec->packets_sent, 1);
+    return 0;
+}
+
+/*
+ * IP paketini seçilen yöntemle gönderir.
+ * use_l2: AF_PACKET + (isteğe bağlı) sahte kaynak MAC
+ * frag  : IP fragmentasyonu (2 parça)
+ */
+static int _send_packet(PsWorker *w, unsigned char *pkt, int len,
+                        int frag, int use_l2) {
+    if (use_l2 && w->l2_ready)
+        return _l2_send(w, pkt, len, frag);
+
+    if (w->raw_send < 0) return -1;
+
+    if (frag && len > 28)
+        return _send_frags_raw(w, pkt, len);
+
+    struct iphdr *ip = (struct iphdr *)pkt;
+    ip->check = 0;
+    ip->check = _cksum(pkt, 20);
+
+    struct sockaddr_in da;
+    memset(&da, 0, sizeof(da));
+    da.sin_family = AF_INET;
+    da.sin_addr.s_addr = ip->daddr;
+
+    if (sendto(w->raw_send, pkt, (size_t)len, 0,
+               (struct sockaddr *)&da, sizeof(da)) < 0)
+        return -1;
+    atomic_fetch_add(&w->rec->packets_sent, 1);
+    return 0;
+}
+
+/* TCP yanıtı: kind 1=SYN/ACK, 2=RST, 3=diğer */
+static int _wait_tcp_reply(PsWorker *w, uint32_t target_ip, int tport, int sport,
+                           double t0, int timeout_ms,
+                           int *kind, int *rst_window, int *ttl, double *rtt) {
+    double end = t0 + (double)timeout_ms;
+    for (;;) {
+        if (_cancelled(w)) return -1;
+        double now = _get_time_ms();
+        int rem = (int)(end - now);
+        if (rem <= 0) return 0;
+        if (rem > 100) rem = 100;
+
+        struct pollfd pfd;
+        pfd.fd = w->raw_tcp;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, rem);
+        if (rc == 0) continue;
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+
+        unsigned char buf[1500];
+        int n = (int)recv(w->raw_tcp, buf, sizeof(buf), 0);
+        if (n <= 0) continue;
+        if (n < 40) continue;
+
+        struct iphdr *ip = (struct iphdr *)buf;
+        int ihl = ip->ihl * 4;
+        if (ihl < 20 || n < ihl + 20) continue;
+        if (ip->saddr != target_ip) continue;
+
+        struct tcphdr *tcp = (struct tcphdr *)(buf + ihl);
+        if (ntohs(tcp->source) != (uint16_t)tport) continue;
+        if (ntohs(tcp->dest)   != (uint16_t)sport) continue;
+
+        *rtt        = _get_time_ms() - t0;
+        *ttl        = ip->ttl;
+        *rst_window = ntohs(tcp->window);
+        if (tcp->syn && tcp->ack)      *kind = 1;
+        else if (tcp->rst)             *kind = 2;
+        else                           *kind = 3;
+        return 1;
+    }
+}
+
+/* ---------- Banner / ürün çıkarma ---------- */
+static void _sanitize_banner(char *s) {
+    for (int i = 0; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 32 && c != '\n' && c != '\r' && c != '\t') s[i] = '.';
+        if (c == 127) s[i] = '.';
+    }
+}
+
+static void _extract_product(const char *banner, PortResult *pr) {
+    const char *p;
+    if ((p = strstr(banner, "SSH-")) != NULL) {
+        snprintf(pr->product, sizeof(pr->product), "%.60s", p);
+        const char *v = p + 4;
+        const char *sep = strchr(v, ' ');
+        if (sep && sep > v) {
+            size_t n = (size_t)(sep - v);
+            if (n >= sizeof(pr->version)) n = sizeof(pr->version) - 1;
+            memcpy(pr->version, v, n);
+            pr->version[n] = '\0';
+        }
+    } else if ((p = strstr(banner, "220 ")) != NULL) {
+        snprintf(pr->product, sizeof(pr->product), "%.60s", p + 4);
+    } else if ((p = strstr(banner, "Server:")) != NULL) {
+        snprintf(pr->product, sizeof(pr->product), "%.60s", p + 7);
+    } else if (banner[0]) {
+        snprintf(pr->product, sizeof(pr->product), "%.60s", banner);
+    }
+}
+
+static void _grab_banner(int s, PortResult *pr) {
+    struct timeval rtv;
+    rtv.tv_sec = 0;
+    rtv.tv_usec = 400000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+
+    char buf[PS_MAX_BANNER];
+    memset(buf, 0, sizeof(buf));
+    char cbuf[256];
+    memset(cbuf, 0, sizeof(cbuf));
+
+    struct iovec iov;
+    iov.iov_base = buf;
+    iov.iov_len  = sizeof(buf) - 1;
+
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov        = &iov;
+    msg.msg_iovlen     = 1;
+    msg.msg_control    = cbuf;
+    msg.msg_controllen = sizeof(cbuf);
+
+    int n = (int)recvmsg(s, &msg, 0);
+    if (n > 0) {
+        buf[n] = '\0';
+        _sanitize_banner(buf);
+        strncpy(pr->banner, buf, sizeof(pr->banner) - 1);
+        _extract_product(pr->banner, pr);
+        if (pr->port == 443 || pr->port == 8443 || pr->port == 993 ||
+            pr->port == 995 || pr->port == 465 || pr->port == 636)
+            pr->is_ssl = 1;
+        else if (strstr(pr->banner, "SSL") || strstr(pr->banner, "TLS"))
+            pr->is_ssl = 1;
+    }
+
+    for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm; cm = CMSG_NXTHDR(&msg, cm)) {
+        if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_TTL &&
+            cm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            int ttl = 0;
+            memcpy(&ttl, CMSG_DATA(cm), sizeof(int));
+            if (ttl > 0) pr->ttl = ttl;
+        }
+    }
+}
+
+static int _poll_writable(int fd, int timeout_ms, PsWorker *w) {
+    double end = _get_time_ms() + (double)timeout_ms;
+    for (;;) {
+        if (_cancelled(w)) return -1;
+        double now = _get_time_ms();
+        int rem = (int)(end - now);
+        if (rem <= 0) return 0;
+        if (rem > 100) rem = 100;
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, rem);
+        if (rc > 0) return 1;
+        if (rc < 0 && errno != EINTR) return -1;
+    }
+}
+
+/* ---------- TCP connect probe ---------- */
+static int _probe_connect(PsWorker *w, int port, PortResult *pr) {
+    int retries = w->tm.max_retransmits;
+    pr->actual_method = PS_METHOD_CONNECT;
+
+    for (int attempt = 0; attempt <= retries; attempt++) {
+        if (_cancelled(w)) return -1;
+        _pacer_take(w);
+        _probe_delay(w);
+
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) return PORT_FILTERED;
+
+        int fl = fcntl(s, F_GETFL, 0);
+        if (fl >= 0) fcntl(s, F_SETFL, fl | O_NONBLOCK);
+        int on = 1;
+        setsockopt(s, IPPROTO_IP, IP_RECVTTL, &on, sizeof(on));
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family      = AF_INET;
+        addr.sin_port        = htons((uint16_t)port);
+        addr.sin_addr.s_addr = w->rec->ip_addr;
+
+        double t0 = _get_time_ms();
+        int rc = connect(s, (struct sockaddr *)&addr, sizeof(addr));
+        if (rc != 0 && errno != EINPROGRESS && errno != EWOULDBLOCK) {
+            int e = errno;
+            close(s);
+            if (e == ECONNREFUSED) return PORT_CLOSED;
+            if (e == EHOSTUNREACH || e == ENETUNREACH) return PORT_FILTERED;
+            continue;
+        }
+
+        int prc = _poll_writable(s, _timeout_ms(w), w);
+        if (prc < 0) { close(s); return -1; }
+        if (prc == 0) { close(s); pr->retransmits = attempt; continue; }
+
+        int err = 0;
+        socklen_t el = sizeof(err);
+        getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el);
+        if (err) {
+            close(s);
+            pr->retransmits = attempt;
+            if (err == ECONNREFUSED) return PORT_CLOSED;
+            if (err == EHOSTUNREACH || err == ENETUNREACH) return PORT_FILTERED;
+            continue;
+        }
+
+        pr->rtt_ms = _get_time_ms() - t0;
+        pr->actual_method = PS_METHOD_CONNECT;
+        pr->retransmits = attempt;
+        _note_rtt(w->rec, pr->rtt_ms);
+
+        if (fl >= 0) fcntl(s, F_SETFL, fl);
+        _grab_banner(s, pr);
+        close(s);
+        return PORT_OPEN;
+    }
+    return PORT_FILTERED;
+}
+
+/* ---------- Decoy kaynak IP üretimi ---------- */
+static int _random_decoy_ip(uint32_t *seed, uint32_t *out) {
+    for (int i = 0; i < 24; i++) {
+        uint32_t h = _rng_next(seed);
+        uint8_t a = (uint8_t)(h >> 24);
+        uint8_t b = (uint8_t)(h >> 16);
+        if (a == 0 || a == 10 || a == 127 || a >= 224) continue;
+        if (a == 172 && b >= 16 && b <= 31) continue;
+        if (a == 192 && b == 168) continue;
+        if (a == 169 && b == 254) continue;
+        if (a == 100 && b >= 64 && b <= 127) continue;   /* CGNAT */
+        *out = htonl(((uint32_t)a << 24) | ((uint32_t)b << 16) | (h & 0xFFFFu));
+        return 1;
+    }
+    return 0;
+}
+
+/* ---------- Raw TCP probe (SYN/FIN/NULL/XMAS/Maimon/ACK/Window) ---------- */
+/*
+ * ACK ve Window aynı paketi (ACK) gönderir ama yorumlama yolları KASITLI
+ * olarak ayrıdır:
+ *   - ACK: RST -> unfiltered, yanıt yok -> filtered. Asla open/closed demez.
+ *   - Window: RST'teki pencere alanı > 0 -> open, aksi halde closed.
+ *     Modern stack'ler RST üzerinde pencereyi çoğunlukla 0 gönderdiği için
+ *     bu çıkarım güvenilir değildir (nmap belgeleri de bunu belirtir).
+ */
+static int _probe_tcp_mode(PsWorker *w, int port, PsTcpMode mode, PortResult *pr) {
+    int flags = 0;
+    switch (mode) {
+    case PS_TCP_SYN:    flags = TF_SYN; break;
+    case PS_TCP_FIN:    flags = TF_FIN; break;
+    case PS_TCP_NULL:   flags = 0; break;
+    case PS_TCP_XMAS:   flags = TF_FIN | TF_PSH | TF_URG; break;
+    case PS_TCP_MAIMON: flags = TF_FIN | TF_ACK; break;
+    case PS_TCP_ACK:
+    case PS_TCP_WINDOW: flags = TF_ACK; break;
+    }
+
+    /* Raw TCP dinleme yoksa (root yok): connect taramasına AÇIKÇA düş. */
+    if (w->raw_tcp < 0) {
+        w->degraded |= PS_DEGRADE_CONNECT;
+        if (w->sd->stealth.spoof_mac_enabled) w->degraded |= PS_DEGRADE_MAC;
+        pr->actual_method = PS_METHOD_CONNECT;
+        return _probe_connect(w, port, pr);
+    }
+
+    int retries = w->tm.max_retransmits;
+    int frag = w->sd->stealth.fragment_ip ? 1 : 0;
+    int use_l2 = (w->sd->stealth.spoof_mac_enabled && w->l2_ready &&
+                  w->raw_tcp >= 0);
+    if (w->sd->stealth.spoof_mac_enabled && !w->l2_ready)
+        w->degraded |= PS_DEGRADE_MAC;
+
+    for (int attempt = 0; attempt <= retries; attempt++) {
+        if (_cancelled(w)) return -1;
+        _pacer_take(w);
+        _probe_delay(w);
+
+        uint16_t sport  = (uint16_t)_rng_range(&w->seed, 1024, 65535);
+        uint16_t ipid   = (uint16_t)_rng_next(&w->seed);
+        uint32_t seq    = _rng_next(&w->seed);
+        int ttl = _rng_range(&w->seed, w->sd->stealth.ttl_min,
+                             w->sd->stealth.ttl_max);
+
+        int ndeco = w->sd->stealth.decoy_count;
+        ndeco = _clamp_int(ndeco, 0, PS_MAX_DECOYS);
+        PsJob jobs[PS_MAX_DECOYS + 1];
+        int nj = 0;
+        jobs[nj].src = w->src_ip;
+        jobs[nj].sport = sport;
+        jobs[nj].real = 1;
+        nj++;
+
+        for (int i = 0; i < ndeco; i++) {
+            uint32_t dip = 0;
+            if (w->sd->stealth.decoy_ips[i][0]) {
+                dip = inet_addr(w->sd->stealth.decoy_ips[i]);
+                if (dip == INADDR_NONE) continue;
+            } else if (!_random_decoy_ip(&w->seed, &dip)) {
+                w->degraded |= PS_DEGRADE_DECOY;
+                continue;
+            }
+            if (dip == w->rec->ip_addr) continue;
+            jobs[nj].src = dip;
+            jobs[nj].sport = (uint16_t)_rng_range(&w->seed, 1024, 65535);
+            jobs[nj].real = 0;
+            nj++;
+        }
+
+        for (int i = nj - 1; i > 0; i--) {
+            int j = (int)(_rng_next(&w->seed) % (uint32_t)(i + 1));
+            PsJob t = jobs[i]; jobs[i] = jobs[j]; jobs[j] = t;
+        }
+
+        double t0 = 0.0;
+        uint16_t real_sport = 0;
+        int real_sent = 0;
+
+        for (int i = 0; i < nj; i++) {
+            unsigned char pkt[64];
+            int len = _build_tcp4(jobs[i].src, w->rec->ip_addr, jobs[i].sport,
+                                  (uint16_t)port, (uint8_t)flags,
+                                  seq ^ (uint32_t)i, (uint8_t)ttl,
+                                  (uint16_t)(ipid + i), pkt, sizeof(pkt));
+            if (len <= 0) continue;
+            int snd = _send_packet(w, pkt, len, frag, use_l2);
+            if (snd < 0 && use_l2) {
+                /* L2 başarısız: aynı probe'u IP katmanından tekrar dene */
+                w->degraded |= PS_DEGRADE_MAC;
+                use_l2 = 0;
+                snd = _send_packet(w, pkt, len, frag, 0);
+            }
+            if (snd < 0) continue;
+            if (jobs[i].real) {
+                t0 = _get_time_ms();
+                real_sport = jobs[i].sport;
+                real_sent = 1;
+            } else {
+                atomic_fetch_add(&w->rec->decoys_sent, 1);
+            }
+        }
+
+        if (!real_sent) {
+            if (use_l2) {
+                /* L2 gönderim başarısız: IP katmanına düş, MAC spoof raporla */
+                w->degraded |= PS_DEGRADE_MAC;
+                use_l2 = 0;
+                continue;
+            }
+            /* Raw socket yok: connect scan'e düş ve bunu açıkça raporla */
+            w->degraded |= PS_DEGRADE_CONNECT;
+            int st = _probe_connect(w, port, pr);
+            pr->actual_method = PS_METHOD_CONNECT;
+            return st;
+        }
+
+        int kind = 0, win = 0, rttl = 0;
+        double rtt = 0.0;
+        int wr = _wait_tcp_reply(w, w->rec->ip_addr, port, real_sport,
+                                 t0, _timeout_ms(w), &kind, &win, &rttl, &rtt);
+        if (wr < 0) return -1;
+        if (wr == 0) { pr->retransmits = attempt; continue; }
+
+        pr->rtt_ms = rtt;
+        pr->ttl = rttl;
+        pr->retransmits = attempt;
+        pr->actual_method = use_l2 ? PS_METHOD_RAW_L2 : PS_METHOD_RAW_IP;
+        _note_rtt(w->rec, rtt);
+
+        if (mode == PS_TCP_ACK) {
+            /* ACK scan yalnız firewall durumunu söyler. */
+            if (kind == 2) return PORT_UNFILTERED;
+            return PORT_FILTERED;
+        }
+        if (mode == PS_TCP_WINDOW) {
+            /*
+             * RST penceresi > 0 ise açık kabul edilir; modern stack'lerde
+             * RST window çoğunlukla 0 olduğundan sonuç güvenilmez olabilir.
+             */
+            if (kind == 2) return (win > 0) ? PORT_OPEN : PORT_CLOSED;
+            return PORT_FILTERED;
+        }
+        if (mode == PS_TCP_SYN) {
+            if (kind == 1) return PORT_OPEN;
+            if (kind == 2) return PORT_CLOSED;
+            return PORT_FILTERED;
+        }
+        /* FIN / NULL / XMAS / Maimon */
+        if (kind == 2) return PORT_CLOSED;
+        if (kind == 1) return PORT_OPEN;      /* bozuk stack: SYN/ACK */
+        return PORT_OPEN_FILTERED;
+    }
+
+    pr->retransmits = retries;
+    if (mode == PS_TCP_SYN || mode == PS_TCP_ACK || mode == PS_TCP_WINDOW)
+        return PORT_FILTERED;
+    return PORT_OPEN_FILTERED;
+}
+
+/* ---------- ICMP dinleme (UDP ve IP proto için ortak) ---------- */
+/*
+ * Gelen ICMP paketini, gönderdiğimiz orijinal paketin gömülü başlığıyla
+ * eşleştirir. type/code döner; 1 = eşleşti.
+ */
+static int _icmp_match(PsWorker *w, const unsigned char *buf, int n,
+                       int proto, int dport, int sport, uint32_t echo_id,
+                       int *out_type, int *out_code) {
+    if (n < 28) return 0;
+    const struct iphdr *oip = (const struct iphdr *)buf;
+    int ihl = oip->ihl * 4;
+    if (ihl < 20 || n < ihl + 8) return 0;
+
+    const struct icmphdr *ic = (const struct icmphdr *)(buf + ihl);
+    int type = ic->type;
+    int code = ic->code;
+
+    if (proto == IPPROTO_ICMP && type == ICMP_ECHOREPLY) {
+        if (ntohs(ic->un.echo.id) == (uint16_t)echo_id) {
+            *out_type = type;
+            *out_code = code;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (type != ICMP_DEST_UNREACH) return 0;
+
+    int off = ihl + 8;
+    if (n < off + 20) return 0;
+    const struct iphdr *in = (const struct iphdr *)(buf + off);
+    int ihl2 = in->ihl * 4;
+    if (ihl2 < 20 || n < off + ihl2) return 0;
+
+    if (in->daddr != w->rec->ip_addr) return 0;   /* hedefe giden paketimiz */
+    if (in->saddr != w->src_ip) return 0;         /* bizim kaynak IP'miz */
+    if (proto > 0 && in->protocol != (uint8_t)proto) return 0;
+
+    if (proto == IPPROTO_UDP && dport > 0 && sport > 0) {
+        if (n < off + ihl2 + 8) return 0;
+        const struct udphdr *u = (const struct udphdr *)(buf + off + ihl2);
+        if (ntohs(u->source) != (uint16_t)sport) return 0;
+        if (ntohs(u->dest)   != (uint16_t)dport) return 0;
+    }
+
+    *out_type = type;
+    *out_code = code;
+    return 1;
+}
+
+/* 1 = eşleşen ICMP, 0 = timeout, -1 = iptal */
+static int _icmp_wait(PsWorker *w, double end_ms, int proto, int dport, int sport,
+                      uint32_t echo_id, int *type, int *code) {
+    for (;;) {
+        if (_cancelled(w)) return -1;
+        double now = _get_time_ms();
+        int rem = (int)(end_ms - now);
+        if (rem <= 0) return 0;
+        if (rem > 100) rem = 100;
+
+        struct pollfd pfd;
+        pfd.fd = w->icmp;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, rem);
+        if (rc == 0) continue;
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+
+        unsigned char buf[1500];
+        int n = (int)recv(w->icmp, buf, sizeof(buf), 0);
+        if (n <= 0) continue;
+        if (_icmp_match(w, buf, n, proto, dport, sport, echo_id, type, code))
+            return 1;
+    }
+}
+
+/* ---------- UDP scan ---------- */
+/*
+ * UDP'de yanıtsızlık "kapalı" DEĞİLDİR. Doğru semantik:
+ *   - gerçek UDP yanıtı          -> open
+ *   - ICMP type 3 code 3 (port)  -> closed
+ *   - diğer ICMP unreachable     -> filtered
+ *   - timeout                    -> open|filtered
+ */
+static int _probe_udp(PsWorker *w, int port, PortResult *pr) {
+    int retries = w->tm.max_retransmits;
+    int frag = w->sd->stealth.fragment_ip ? 1 : 0;
+    int use_l2 = (w->sd->stealth.spoof_mac_enabled && w->l2_ready);
+    int can_raw = (w->raw_send >= 0);
+    int can_icmp = (w->icmp >= 0);
+
+    pr->actual_method = PS_METHOD_UDP;
+    if (!can_raw || !can_icmp) w->degraded |= PS_DEGRADE_RAW;
+    if (w->sd->stealth.spoof_mac_enabled && !w->l2_ready)
+        w->degraded |= PS_DEGRADE_MAC;
+
+    unsigned char payload[8];
+    memset(payload, 0, sizeof(payload));
+
+    for (int attempt = 0; attempt <= retries; attempt++) {
+        if (_cancelled(w)) return -1;
+        _pacer_take(w);
+        _probe_delay(w);
+
+        SOCKET us = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (us == INVALID_SOCKET) return PORT_FILTERED;
+
+        struct sockaddr_in ba;
+        memset(&ba, 0, sizeof(ba));
+        ba.sin_family      = AF_INET;
+        ba.sin_addr.s_addr = htonl(INADDR_ANY);
+        ba.sin_port        = 0;
+        if (bind(us, (struct sockaddr *)&ba, sizeof(ba)) < 0) {
+            close(us);
+            return PORT_FILTERED;
+        }
+        struct sockaddr_in la;
+        socklen_t ll = sizeof(la);
+        if (getsockname(us, (struct sockaddr *)&la, &ll) < 0) {
+            close(us);
+            return PORT_FILTERED;
+        }
+        uint16_t sport = ntohs(la.sin_port);
+
+        struct sockaddr_in da;
+        memset(&da, 0, sizeof(da));
+        da.sin_family      = AF_INET;
+        da.sin_port        = htons((uint16_t)port);
+        da.sin_addr.s_addr = w->rec->ip_addr;
+
+        int ttl = _rng_range(&w->seed, w->sd->stealth.ttl_min,
+                             w->sd->stealth.ttl_max);
+        int sent = 0;
+        if (can_raw) {
+            unsigned char pkt[64];
+            int len = _build_udp4(w->src_ip, w->rec->ip_addr, sport,
+                                  (uint16_t)port, payload, (int)sizeof(payload),
+                                  (uint8_t)ttl, pkt, sizeof(pkt));
+            if (len > 0) {
+                int snd = _send_packet(w, pkt, len, frag, use_l2);
+                if (snd < 0 && use_l2) {
+                    w->degraded |= PS_DEGRADE_MAC;
+                    use_l2 = 0;
+                    snd = _send_packet(w, pkt, len, frag, 0);
+                }
+                if (snd == 0) sent = 1;
+            }
+        }
+        if (!sent) {
+            if (use_l2 && can_raw) {
+                w->degraded |= PS_DEGRADE_MAC;
+                use_l2 = 0;
+            }
+            if (sendto(us, payload, sizeof(payload), 0,
+                       (struct sockaddr *)&da, sizeof(da)) < 0) {
+                close(us);
+                continue;
+            }
+            atomic_fetch_add(&w->rec->packets_sent, 1);
+            if (!can_raw || !can_icmp) w->degraded |= PS_DEGRADE_RAW;
+        }
+
+        double t0 = _get_time_ms();
+        double end = t0 + (double)_timeout_ms(w);
+        int result = -2;
+
+        while (result == -2) {
+            if (_cancelled(w)) { close(us); return -1; }
+            double now = _get_time_ms();
+            int rem = (int)(end - now);
+            if (rem <= 0) break;
+            if (rem > 100) rem = 100;
+
+            struct pollfd pfds[2];
+            int nf = 0;
+            pfds[nf].fd = us; pfds[nf].events = POLLIN; pfds[nf].revents = 0; nf++;
+            if (can_icmp) {
+                pfds[nf].fd = w->icmp;
+                pfds[nf].events = POLLIN;
+                pfds[nf].revents = 0;
+                nf++;
+            }
+            int rc = poll(pfds, (nfds_t)nf, rem);
+            if (rc < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (rc == 0) continue;
+
+            if (pfds[0].revents & POLLIN) {
+                unsigned char rbuf[512];
+                struct sockaddr_in fr;
+                socklen_t fl = sizeof(fr);
+                int n = (int)recvfrom(us, rbuf, sizeof(rbuf), 0,
+                                      (struct sockaddr *)&fr, &fl);
+                if (n >= 0 && fr.sin_addr.s_addr == w->rec->ip_addr &&
+                    ntohs(fr.sin_port) == (uint16_t)port) {
+                    pr->rtt_ms = _get_time_ms() - t0;
+                    pr->actual_method = PS_METHOD_UDP;
+                    _note_rtt(w->rec, pr->rtt_ms);
+                    result = PORT_OPEN;
+                    break;
+                }
+            }
+            if (can_icmp && (pfds[nf - 1].revents & POLLIN)) {
+                unsigned char ibuf[1500];
+                int n = (int)recv(w->icmp, ibuf, sizeof(ibuf), 0);
+                int type = 0, code = 0;
+                if (n > 0 && _icmp_match(w, ibuf, n, IPPROTO_UDP, port, sport,
+                                         0, &type, &code)) {
+                    pr->rtt_ms = _get_time_ms() - t0;
+                    _note_rtt(w->rec, pr->rtt_ms);
+                    if (type == ICMP_DEST_UNREACH && code == ICMP_PORT_UNREACH)
+                        result = PORT_CLOSED;
+                    else
+                        result = PORT_FILTERED;
+                    break;
+                }
+            }
+        }
+
+        close(us);
+        pr->retransmits = attempt;
+        if (result == PORT_OPEN || result == PORT_CLOSED || result == PORT_FILTERED)
+            return result;
+    }
+    return PORT_OPEN_FILTERED;
+}
+
+/* ---------- IP protocol scan (nmap -sO) ---------- */
+static int _probe_ip_proto(PsWorker *w, int proto, PortResult *pr) {
+    int retries = w->tm.max_retransmits;
+    int frag = w->sd->stealth.fragment_ip ? 1 : 0;
+    int use_l2 = (w->sd->stealth.spoof_mac_enabled && w->l2_ready);
+
+    pr->actual_method = PS_METHOD_IP_PROTO;
+    if (w->raw_send < 0 || w->icmp < 0) {
+        w->degraded |= PS_DEGRADE_RAW;
+        return PORT_FILTERED;
+    }
+    if (w->sd->stealth.spoof_mac_enabled && !w->l2_ready)
+        w->degraded |= PS_DEGRADE_MAC;
+
+    for (int attempt = 0; attempt <= retries; attempt++) {
+        if (_cancelled(w)) return -1;
+        _pacer_take(w);
+        _probe_delay(w);
+
+        unsigned char icmp_payload[8];
+        int payload_len = 0;
+        uint32_t echo_id = _rng_next(&w->seed) & 0xFFFF;
+        if (proto == IPPROTO_ICMP) {
+            memset(icmp_payload, 0, sizeof(icmp_payload));
+            struct icmphdr *ih = (struct icmphdr *)icmp_payload;
+            ih->type = ICMP_ECHO;
+            ih->code = 0;
+            ih->un.echo.id = htons((uint16_t)echo_id);
+            ih->un.echo.sequence = htons(1);
+            ih->checksum = _cksum(icmp_payload, 8);
+            payload_len = 8;
+        }
+
+        int ttl = _rng_range(&w->seed, w->sd->stealth.ttl_min,
+                             w->sd->stealth.ttl_max);
+        unsigned char pkt[64];
+        int len = _build_ip4(w->src_ip, w->rec->ip_addr, (uint8_t)proto,
+                             icmp_payload, payload_len, (uint8_t)ttl,
+                             pkt, sizeof(pkt));
+        if (len <= 0) continue;
+        int snd = _send_packet(w, pkt, len, (frag && payload_len > 8), use_l2);
+        if (snd < 0 && use_l2) {
+            w->degraded |= PS_DEGRADE_MAC;
+            use_l2 = 0;
+            snd = _send_packet(w, pkt, len, (frag && payload_len > 8), 0);
+        }
+        if (snd < 0) {
+            w->degraded |= PS_DEGRADE_RAW;
+            return PORT_FILTERED;
+        }
+
+        double t0 = _get_time_ms();
+        int type = 0, code = 0;
+        int wr = _icmp_wait(w, t0 + (double)_timeout_ms(w), proto, -1, -1,
+                            echo_id, &type, &code);
+        if (wr < 0) return -1;
+        if (wr == 0) { pr->retransmits = attempt; continue; }
+
+        pr->rtt_ms = _get_time_ms() - t0;
+        pr->retransmits = attempt;
+        _note_rtt(w->rec, pr->rtt_ms);
+
+        if (type == ICMP_DEST_UNREACH && code == ICMP_PROT_UNREACH)
+            return PORT_CLOSED;
+        if (proto == IPPROTO_ICMP && type == ICMP_ECHOREPLY)
+            return PORT_OPEN;
+        return PORT_FILTERED;
+    }
+    return PORT_OPEN_FILTERED;
+}
+
+/* ---------- Probe dağıtıcısı ---------- */
+static int _probe_port(PsWorker *w, int port, PortResult *pr) {
+    switch (w->sd->type) {
+    case PS_SCAN_CONNECT:
+        return _probe_connect(w, port, pr);
+    case PS_SCAN_SYN:
+        return _probe_tcp_mode(w, port, PS_TCP_SYN, pr);
+    case PS_SCAN_FIN:
+        return _probe_tcp_mode(w, port, PS_TCP_FIN, pr);
+    case PS_SCAN_NULL:
+        return _probe_tcp_mode(w, port, PS_TCP_NULL, pr);
+    case PS_SCAN_XMAS:
+        return _probe_tcp_mode(w, port, PS_TCP_XMAS, pr);
+    case PS_SCAN_MAIMON:
+        return _probe_tcp_mode(w, port, PS_TCP_MAIMON, pr);
+    case PS_SCAN_ACK:
+        return _probe_tcp_mode(w, port, PS_TCP_ACK, pr);
+    case PS_SCAN_WINDOW:
+        return _probe_tcp_mode(w, port, PS_TCP_WINDOW, pr);
+    case PS_SCAN_UDP:
+        return _probe_udp(w, port, pr);
+    case PS_SCAN_IP_PROTO:
+        return _probe_ip_proto(w, port, pr);
+    default:
+        return -1;
+    }
+}
+
+/* ---------- Worker soketleri ---------- */
+static void _worker_close(PsWorker *w) {
+    if (w->raw_send >= 0) close(w->raw_send);
+    if (w->raw_tcp  >= 0) close(w->raw_tcp);
+    if (w->icmp     >= 0) close(w->icmp);
+    if (w->l2       >= 0) close(w->l2);
+    w->raw_send = w->raw_tcp = w->icmp = w->l2 = -1;
+    w->l2_ready = 0;
+}
+
+static void _worker_open(PsWorker *w) {
+    w->raw_send = w->raw_tcp = w->icmp = w->l2 = -1;
+    w->l2_ready = 0;
+    w->degraded = 0;
+    w->src_ip = _local_ip();
+
+    PortScanType t = w->sd->type;
+
+    if (t == PS_SCAN_CONNECT) {
+        /* Connect scan kernel TCP kullanır; MAC spoof/L2 uygulanamaz. */
+        if (w->sd->stealth.spoof_mac_enabled)
+            w->degraded |= PS_DEGRADE_MAC;
+        return;
+    }
+
+    w->raw_send = socket(AF_INET, SOCK_RAW, IPPROTO_RAW);
+    if (w->raw_send >= 0) {
+        int on = 1;
+        setsockopt(w->raw_send, IPPROTO_IP, IP_HDRINCL, &on, sizeof(on));
+    }
+
+    if (t == PS_SCAN_UDP || t == PS_SCAN_IP_PROTO) {
+        w->icmp = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+        if (w->raw_send < 0 || w->icmp < 0)
+            w->degraded |= PS_DEGRADE_RAW;
+    } else {
+        w->raw_tcp = socket(AF_INET, SOCK_RAW, IPPROTO_TCP);
+        if (w->raw_send < 0 || w->raw_tcp < 0)
+            w->degraded |= PS_DEGRADE_CONNECT;   /* connect'e düşülecek */
+    }
+
+    if (w->sd->stealth.spoof_mac_enabled) {
+        if (!_l2_open(w)) {
+            w->degraded |= PS_DEGRADE_MAC;
+            if (w->l2 >= 0) { close(w->l2); w->l2 = -1; }
+            w->l2_ready = 0;
+        } else {
+            w->l2_ready = 1;
+        }
+    }
+}
+
+/* ---------- Worker thread ---------- */
+static void *_worker(void *arg) {
+    PsWorker *w = (PsWorker *)arg;
+
+    for (int i = 0; i < w->count; i++) {
+        if (_cancelled(w)) break;
+        int port = w->ports[w->start + i];
+
+        PortResult pr;
+        memset(&pr, 0, sizeof(pr));
+        pr.port = port;
+        strncpy(pr.service, portscan_service_name(port),
+                sizeof(pr.service) - 1);
+
+        int st = _probe_port(w, port, &pr);
+        if (st < 0) break;   /* iptal */
+
+        if (st == PORT_OPEN)
+            pr.vuln_count = portscan_lookup_vulns(pr.service, pr.version,
+                                                  pr.vulns, 8);
+
+        _record_probe(w, port, &pr, st);
+    }
     return NULL;
 }
 
-/* ========== Fisher-Yates karıştırma ========== */
-static void _shuffle(int *a, int n) {
-    if (!g_stealth.randomize_port_order) return;
-    for (int i = n - 1; i > 0; i--) {
-        int j = rand() % (i + 1);
-        int t = a[i]; a[i] = a[j]; a[j] = t;
-    }
+/* ---------- Hedef kaydı yardımcıları ---------- */
+static int _session_cancelled(PsTargetRecord *r) {
+    return atomic_load(&g_session_cancel) || atomic_load(&r->cancel);
 }
 
-/* ========== Manager thread ========== */
-typedef struct {
-    char         ip_str[MAX_IP_LEN];
-    PortScanType type;
-    int         *ports;
-    int          port_count;
-} ScanManagerData;
+static void _mark_cancelled(PsTargetRecord *r) {
+    platform_mutex_lock(&r->lock);
+    r->data.is_scanning = 0;
+    r->data.scan_complete = 1;
+    r->data.cancelled = 1;
+    r->data.generation++;
+    platform_mutex_unlock(&r->lock);
+}
 
-static void *_scan_manager(void *arg) {
-    ScanManagerData *md = (ScanManagerData *)arg;
+static void _reset_record(PsTargetRecord *r, const SessionData *sd) {
+    platform_mutex_lock(&r->lock);
+    _free_results_ports(&r->data);
+    memset(&r->data, 0, sizeof(r->data));
+    strncpy(r->data.target_ip, r->target_ip, MAX_IP_LEN - 1);
+    r->data.scan_type         = sd->type;
+    r->data.stealth           = sd->stealth;
+    r->data.total_target_ports= sd->port_count;
+    r->data.generation        = 1;
+    platform_mutex_unlock(&r->lock);
 
-    platform_mutex_lock(&g_results.lock);
-    memset(&g_results, 0, sizeof(g_results));
-    platform_mutex_init(&g_results.lock);
-    strncpy(g_results.target_ip, md->ip_str, MAX_IP_LEN - 1);
-    g_results.scan_type         = md->type;
-    g_results.is_scanning       = 1;
-    g_results.total_target_ports= md->port_count;
-    g_results.stealth           = g_stealth;
-    platform_mutex_unlock(&g_results.lock);
+    platform_mutex_lock(&r->rtt_lock);
+    r->srtt_ms = 0.0;
+    r->rttvar_ms = 0.0;
+    r->rtt_samples = 0;
+    platform_mutex_unlock(&r->rtt_lock);
 
+    atomic_store(&r->cancel, 0);
+    atomic_store(&r->packets_sent, 0);
+    atomic_store(&r->decoys_sent, 0);
+}
 
+/* ---------- Bir hedefin tüm portlarını tara ---------- */
+static void _run_target(PsTargetRecord *r, const SessionData *sd,
+                        const PsTiming *tm, int nthreads) {
+    if (_session_cancelled(r)) {
+        _mark_cancelled(r);
+        return;
+    }
 
-    uint32_t ip = inet_addr(md->ip_str);
-    _shuffle(md->ports, md->port_count);
+    platform_mutex_lock(&r->lock);
+    r->data.is_scanning   = 1;
+    r->data.scan_complete = 0;
+    r->data.cancelled     = 0;
+    r->data.generation++;
+    platform_mutex_unlock(&r->lock);
 
     double t0 = _get_time_ms();
+    int total = sd->port_count;
+    if (total <= 0) {
+        platform_mutex_lock(&r->lock);
+        r->data.is_scanning = 0;
+        r->data.scan_complete = 1;
+        r->data.generation++;
+        platform_mutex_unlock(&r->lock);
+        return;
+    }
+    int *ports = (int *)malloc((size_t)total * sizeof(int));
+    if (!ports) {
+        platform_mutex_lock(&r->lock);
+        r->data.is_scanning = 0;
+        r->data.scan_complete = 1;
+        r->data.generation++;
+        platform_mutex_unlock(&r->lock);
+        return;
+    }
+    memcpy(ports, sd->ports, (size_t)total * sizeof(int));
 
-    /* Thread sayısı: speed <= 1 → 2 thread, aksi halde PS_MAX_THREADS */
-    int total = md->port_count;
-    int nt = (g_stealth.scan_speed <= 1) ? 2 : PS_MAX_THREADS;
-    if (nt > total) nt = total;
-    if (nt < 1)     nt = 1;
+    uint32_t shseed = (uint32_t)_get_time_ms() ^ (uint32_t)(uintptr_t)r;
+    if (sd->stealth.randomize_port_order)
+        _shuffle_ports(ports, total, &shseed);
+
+    int nt = _clamp_int(nthreads, 1, total);
+    PsWorker *ws = (PsWorker *)calloc((size_t)nt, sizeof(PsWorker));
+    platform_thread_t *ths = (platform_thread_t *)calloc((size_t)nt,
+                                                         sizeof(platform_thread_t));
+    unsigned char *created = (unsigned char *)calloc((size_t)nt, 1);
+
+    if (!ws || !ths || !created) {
+        free(ws); free(ths); free(created); free(ports);
+        platform_mutex_lock(&r->lock);
+        r->data.is_scanning = 0;
+        r->data.scan_complete = 1;
+        r->data.generation++;
+        platform_mutex_unlock(&r->lock);
+        return;
+    }
 
     int pt = total / nt;
     int rm = total % nt;
+    int idx = 0;
 
-    platform_thread_t threads[PS_MAX_THREADS];
-    int tc = 0, idx = 0;
-
-    for (int i = 0; i < nt && g_scanner_running; i++) {
+    for (int i = 0; i < nt; i++) {
         int cnt = pt + (i < rm ? 1 : 0);
         if (cnt <= 0) continue;
-        WorkerData *w = calloc(1, sizeof(WorkerData));
-        w->ip    = ip;
-        w->type  = md->type;
-        w->cnt   = cnt;
-        w->ports = malloc(cnt * sizeof(int));
-        memcpy(w->ports, md->ports + idx, cnt * sizeof(int));
-        platform_thread_create(&threads[tc++], _worker, w);
+
+        PsWorker *w = &ws[i];
+        w->rec      = r;
+        w->sd       = sd;
+        w->tm       = *tm;
+        w->ports    = ports;
+        w->start    = idx;
+        w->count    = cnt;
+        w->nthreads = nt;
+        w->seed     = (uint32_t)_get_time_ms()
+                      ^ (uint32_t)(i * 2654435761u)
+                      ^ (uint32_t)(uintptr_t)w;
+
+        /* Soketler ana thread'de açılır; worker yalnız kullanır. */
+        _worker_open(w);
+
+        if (platform_thread_create(&ths[i], _worker, w) == 0) {
+            created[i] = 1;
+        } else {
+            /* Thread açılamazsa bu dilimi sırayla çalıştır. */
+            _worker(w);
+        }
         idx += cnt;
     }
 
-    for (int i = 0; i < tc; i++) {
-        pthread_join(threads[i], NULL);
+    for (int i = 0; i < nt; i++) {
+        if (created[i]) pthread_join(ths[i], NULL);
+        _worker_close(&ws[i]);
     }
 
-    platform_mutex_lock(&g_results.lock);
-    g_results.scan_time_sec  = (_get_time_ms() - t0) / 1000.0;
-    g_results.is_scanning    = 0;
-    g_results.scan_complete  = 1;
-    g_results.total_vulns_found = 0;
-    for (int i = 0; i < g_results.open_count; i++)
-        g_results.total_vulns_found += g_results.ports[i].vuln_count;
-    platform_mutex_unlock(&g_results.lock);
+    free(ws);
+    free(ths);
+    free(created);
+    free(ports);
 
-    free(md->ports);
-    free(md);
+    long long sent = atomic_load(&r->packets_sent);
+    double elapsed = (_get_time_ms() - t0) / 1000.0;
+
+    platform_mutex_lock(&r->lock);
+    PortScanResults *d = &r->data;
+    d->scan_time_sec = elapsed;
+    d->actual_pps    = elapsed > 0.0 ? (double)sent / elapsed : 0.0;
+    d->packets_sent  = (int)sent;
+    d->decoys_sent   = atomic_load(&r->decoys_sent);
+    d->is_scanning   = 0;
+    d->scan_complete = 1;
+    d->cancelled     = (atomic_load(&r->cancel) ||
+                        atomic_load(&g_session_cancel)) ? 1 : 0;
+    d->total_vulns_found = 0;
+    for (int i = 0; i < d->ports_count; i++)
+        d->total_vulns_found += d->ports[i].vuln_count;
+    d->generation++;
+    platform_mutex_unlock(&r->lock);
+}
+
+/* ---------- Oturum yöneticisi ---------- */
+typedef struct {
+    PsTargetRecord     *rec;
+    const SessionData  *sd;
+    PsTiming            tm;
+    int                 nthreads;
+} TargetRun;
+
+static void *_target_runner(void *arg) {
+    TargetRun *tr = (TargetRun *)arg;
+    _run_target(tr->rec, tr->sd, &tr->tm, tr->nthreads);
     return NULL;
 }
 
-/* ========== Public API ========== */
+static void *_session_manager(void *arg) {
+    SessionData *sd = (SessionData *)arg;
+    PsTiming tm;
+    _resolve_timing(&sd->stealth, &tm);
+    _pacer_init(tm.max_rate, tm.min_rate);
 
+    int n = sd->target_count;
+
+    if (sd->mode == PS_MODE_PARALLEL) {
+        /*
+         * Thread bütçesi: aynı anda en fazla PS_THREAD_BUDGET hedef,
+         * her biri en fazla tm.threads worker. Böylece tek bir hedef
+         * bütçenin tamamını tüketemez ve 256 hedefte thread patlaması
+         * yaşanmaz; kalan hedefler dalgalar hâlinde işlenir.
+         */
+        int wave = n < PS_THREAD_BUDGET ? n : PS_THREAD_BUDGET;
+        if (wave < 1) wave = 1;
+
+        TargetRun *runs = (TargetRun *)calloc((size_t)wave, sizeof(TargetRun));
+        platform_thread_t *ths = (platform_thread_t *)calloc((size_t)wave,
+                                                             sizeof(platform_thread_t));
+        unsigned char *created = (unsigned char *)calloc((size_t)wave, 1);
+
+        int per = PS_THREAD_BUDGET / wave;
+        per = _clamp_int(per, 1, tm.threads);
+
+        if (runs && ths && created) {
+            PsTargetRecord *cur = g_targets;
+            while (cur && !atomic_load(&g_session_cancel)) {
+                int tc = 0;
+                while (cur && tc < wave) {
+                    runs[tc].rec      = cur;
+                    runs[tc].sd       = sd;
+                    runs[tc].tm       = tm;
+                    runs[tc].nthreads = per;
+                    if (platform_thread_create(&ths[tc], _target_runner,
+                                               &runs[tc]) == 0) {
+                        created[tc] = 1;
+                    } else {
+                        _run_target(cur, sd, &tm, per);
+                    }
+                    tc++;
+                    cur = cur->next;
+                }
+                for (int i = 0; i < tc; i++) {
+                    if (created[i]) pthread_join(ths[i], NULL);
+                    created[i] = 0;
+                }
+            }
+        } else {
+            /* Bellek yetersiz: sıralı moda düş. */
+            for (PsTargetRecord *r = g_targets; r; r = r->next) {
+                if (atomic_load(&g_session_cancel)) break;
+                _run_target(r, sd, &tm, tm.threads);
+            }
+        }
+        free(runs);
+        free(ths);
+        free(created);
+    } else {
+        /* Sıralı kuyruk: bir hedef bitmeden sonraki başlamaz. */
+        for (PsTargetRecord *r = g_targets; r; r = r->next) {
+            if (atomic_load(&g_session_cancel)) break;
+            _run_target(r, sd, &tm, tm.threads);
+        }
+    }
+
+    if (atomic_load(&g_session_cancel)) {
+        for (PsTargetRecord *r = g_targets; r; r = r->next) {
+            int complete;
+            platform_mutex_lock(&r->lock);
+            complete = r->data.scan_complete;
+            platform_mutex_unlock(&r->lock);
+            if (!complete) _mark_cancelled(r);
+        }
+    }
+
+    _pacer_destroy();
+
+    atomic_store(&g_session_running, 0);
+    free(sd->ports);
+    free(sd->ips);
+    free(sd);
+    return NULL;
+}
+
+/* ---------- Port listesi çözümleme ---------- */
+static int _resolve_ports(const PortSpec *spec, PortScanType type,
+                          int **out_ports, int *out_count,
+                          char *err, size_t err_sz) {
+    int maxp = (type == PS_SCAN_IP_PROTO) ? 255 : 65535;
+
+    unsigned char *seen = (unsigned char *)calloc(65536, 1);
+    if (!seen) {
+        PS_ERR("Bellek yetersiz");
+        return 0;
+    }
+    int n = 0;
+
+    if (spec->kind == PS_SPEC_TOP) {
+        if (type == PS_SCAN_IP_PROTO) {
+            for (int i = 0; i < PS_TOP_PROTOCOL_COUNT; i++) {
+                int v = g_top_protocols[i];
+                if (v >= 1 && v <= maxp && !seen[v]) { seen[v] = 1; n++; }
+            }
+        } else {
+            int c = spec->top_count;
+            if (c <= 0 || c > PS_TOP_PORTS_COUNT) c = PS_TOP_PORTS_COUNT;
+            for (int i = 0; i < c; i++) {
+                int v = g_top_ports[i];
+                if (v >= 1 && v <= maxp && !seen[v]) { seen[v] = 1; n++; }
+            }
+        }
+    } else if (spec->kind == PS_SPEC_RANGE) {
+        int a = spec->start_port;
+        int b = spec->end_port;
+        if (a < 1 || a > maxp || b < 1 || b > maxp || b < a) {
+            PS_ERR("Geçersiz port aralığı (%d-%d)", a, b);
+            free(seen);
+            return 0;
+        }
+        for (int v = a; v <= b; v++) {
+            if (!seen[v]) {
+                seen[v] = 1;
+                n++;
+                if (n > PS_MAX_SCAN_PORTS) {
+                    PS_ERR("En fazla %d port destekleniyor", PS_MAX_SCAN_PORTS);
+                    free(seen);
+                    return 0;
+                }
+            }
+        }
+    } else {
+        for (int i = 0; i < spec->count; i++) {
+            int v = spec->ports[i];
+            if (v < 1 || v > maxp) continue;
+            if (!seen[v]) {
+                seen[v] = 1;
+                n++;
+                if (n > PS_MAX_PORTS) {
+                    PS_ERR("En fazla %d port destekleniyor", PS_MAX_PORTS);
+                    free(seen);
+                    return 0;
+                }
+            }
+        }
+    }
+
+    if (n <= 0) {
+        PS_ERR("Port listesi boş");
+        free(seen);
+        return 0;
+    }
+
+    int *arr = (int *)malloc((size_t)n * sizeof(int));
+    if (!arr) {
+        PS_ERR("Bellek yetersiz");
+        free(seen);
+        return 0;
+    }
+    int k = 0;
+    for (int v = 1; v <= maxp; v++)
+        if (seen[v]) arr[k++] = v;
+    free(seen);
+
+    *out_ports = arr;
+    *out_count = k;
+    return 1;
+}
+
+/* ---------- Public: yaşam döngüsü ---------- */
 void portscan_init(void) {
     if (g_initialized) return;
-    memset(&g_results, 0, sizeof(g_results));
-    platform_mutex_init(&g_results.lock);
+    platform_mutex_init(&g_cfg_lock);
+    platform_mutex_init(&g_targets_lock);
     g_stealth = (StealthConfig)STEALTH_CONFIG_DEFAULT;
-    srand((unsigned)time(NULL) ^ (unsigned)getpid());
+    g_targets = NULL;
+    g_target_count = 0;
+    g_session_thread_valid = 0;
+    atomic_store(&g_session_running, 0);
+    atomic_store(&g_session_cancel, 0);
     g_initialized = 1;
 }
 
 void portscan_cleanup(void) {
-    g_scanner_running = 0;
-    platform_sleep_ms(200);
+    if (!g_initialized) return;
+
+    portscan_stop();
+
+    platform_mutex_lock(&g_targets_lock);
+    int has_thread = g_session_thread_valid;
+    platform_thread_t th = g_session_thread;
+    g_session_thread_valid = 0;
+    platform_mutex_unlock(&g_targets_lock);
+
+    if (has_thread) pthread_join(th, NULL);
+
+    platform_mutex_lock(&g_targets_lock);
+    _free_targets_locked();
+    platform_mutex_unlock(&g_targets_lock);
+
+    platform_mutex_destroy(&g_targets_lock);
+    platform_mutex_destroy(&g_cfg_lock);
     g_initialized = 0;
 }
 
 void portscan_set_stealth(StealthConfig cfg) {
+    cfg.timing_template = _clamp_int(cfg.timing_template, 0, PS_TIMING_LEVELS - 1);
+    cfg.decoy_count     = _clamp_int(cfg.decoy_count, 0, PS_MAX_DECOYS);
+    cfg.ttl_min         = _clamp_int(cfg.ttl_min, 1, 255);
+    cfg.ttl_max         = _clamp_int(cfg.ttl_max, 1, 255);
+    if (cfg.ttl_max < cfg.ttl_min) cfg.ttl_max = cfg.ttl_min;
+    cfg.min_delay_ms    = (cfg.min_delay_ms < 0)    ? -1 : _clamp_int(cfg.min_delay_ms, 0, 600000);
+    cfg.max_delay_ms    = (cfg.max_delay_ms < 0)    ? -1 : _clamp_int(cfg.max_delay_ms, 0, 600000);
+    cfg.jitter_percent  = (cfg.jitter_percent < 0)  ? -1 : _clamp_int(cfg.jitter_percent, 0, 100);
+    cfg.max_retransmits = (cfg.max_retransmits < 0) ? -1 : _clamp_int(cfg.max_retransmits, 0, 10);
+    cfg.min_rate        = (cfg.min_rate < 0)        ? -1 : _clamp_int(cfg.min_rate, 0, 1000000);
+    cfg.max_rate        = (cfg.max_rate < 0)        ? -1 : _clamp_int(cfg.max_rate, 0, 1000000);
+
+    for (int i = 0; i < PS_MAX_DECOYS; i++) {
+        struct in_addr a;
+        if (cfg.decoy_ips[i][0] &&
+            inet_pton(AF_INET, cfg.decoy_ips[i], &a) != 1)
+            cfg.decoy_ips[i][0] = '\0';
+    }
+
+    platform_mutex_lock(&g_cfg_lock);
     g_stealth = cfg;
+    platform_mutex_unlock(&g_cfg_lock);
 }
 
+int portscan_get_stealth(StealthConfig *out) {
+    if (!out || !g_initialized) return 0;
+    platform_mutex_lock(&g_cfg_lock);
+    *out = g_stealth;
+    platform_mutex_unlock(&g_cfg_lock);
+    return 1;
+}
+
+/* ---------- Public: çoklu hedef başlatma ---------- */
+int portscan_start_multi(const char **targets, int target_count,
+                         PortScanType type, const PortSpec *port_spec,
+                         ScanConcurrencyMode mode) {
+    if (!g_initialized || !targets || target_count <= 0 ||
+        target_count > PS_MAX_TARGETS || !port_spec ||
+        type < 0 || type >= PS_SCAN_TYPE_COUNT)
+        return 0;
+
+    for (int i = 0; i < target_count; i++) {
+        struct in_addr a;
+        if (!targets[i] || inet_pton(AF_INET, targets[i], &a) != 1)
+            return 0;
+    }
+
+    int *ports = NULL;
+    int port_count = 0;
+    char err[128] = {0};
+    if (!_resolve_ports(port_spec, type, &ports, &port_count, err, sizeof(err)))
+        return 0;
+
+    char (*ips)[MAX_IP_LEN] = (char (*)[MAX_IP_LEN])
+        calloc((size_t)target_count, MAX_IP_LEN);
+    if (!ips) { free(ports); return 0; }
+    for (int i = 0; i < target_count; i++) {
+        strncpy(ips[i], targets[i], MAX_IP_LEN - 1);
+        ips[i][MAX_IP_LEN - 1] = '\0';
+    }
+
+    StealthConfig cfg;
+    platform_mutex_lock(&g_cfg_lock);
+    cfg = g_stealth;
+    platform_mutex_unlock(&g_cfg_lock);
+
+    platform_mutex_lock(&g_targets_lock);
+    if (atomic_load(&g_session_running)) {
+        platform_mutex_unlock(&g_targets_lock);
+        free(ips);
+        free(ports);
+        return 0;   /* lock altında state kontrolü: oturum zaten çalışıyor */
+    }
+    int has_old = g_session_thread_valid;
+    platform_thread_t old_thread = g_session_thread;
+    platform_mutex_unlock(&g_targets_lock);
+
+    /* Önceki (bitmiş) yönetici thread'inin kaynaklarını topla. */
+    if (has_old) pthread_join(old_thread, NULL);
+
+    platform_mutex_lock(&g_targets_lock);
+    if (atomic_load(&g_session_running)) {
+        platform_mutex_unlock(&g_targets_lock);
+        free(ips);
+        free(ports);
+        return 0;
+    }
+
+    _free_targets_locked();
+
+    PsTargetRecord *tail = NULL;
+    for (int i = 0; i < target_count; i++) {
+        PsTargetRecord *r = (PsTargetRecord *)calloc(1, sizeof(*r));
+        if (!r) break;
+        strncpy(r->target_ip, ips[i], MAX_IP_LEN - 1);
+        r->ip_addr = inet_addr(r->target_ip);
+        platform_mutex_init(&r->lock);
+        platform_mutex_init(&r->rtt_lock);
+        atomic_store(&r->cancel, 0);
+        atomic_store(&r->packets_sent, 0);
+        atomic_store(&r->decoys_sent, 0);
+        r->data.ports = NULL;
+        r->data.ports_capacity = 0;
+
+        if (tail) tail->next = r;
+        else      g_targets = r;
+        tail = r;
+        g_target_count++;
+    }
+
+    SessionData *sd = (SessionData *)calloc(1, sizeof(*sd));
+    if (!sd) {
+        _free_targets_locked();
+        platform_mutex_unlock(&g_targets_lock);
+        free(ips);
+        free(ports);
+        return 0;
+    }
+    sd->ips          = ips;
+    sd->target_count = g_target_count;
+    sd->type         = type;
+    sd->ports        = ports;
+    sd->port_count   = port_count;
+    sd->mode         = mode;
+    sd->stealth      = cfg;
+
+    for (PsTargetRecord *r = g_targets; r; r = r->next)
+        _reset_record(r, sd);
+
+    atomic_store(&g_session_cancel, 0);
+    atomic_store(&g_session_running, 1);
+
+    if (platform_thread_create(&g_session_thread, _session_manager, sd) != 0) {
+        atomic_store(&g_session_running, 0);
+        _free_targets_locked();
+        platform_mutex_unlock(&g_targets_lock);
+        free(sd);
+        free(ips);
+        free(ports);
+        return 0;
+    }
+    g_session_thread_valid = 1;
+
+    platform_mutex_unlock(&g_targets_lock);
+    return 1;
+}
+
+void portscan_stop(void) {
+    if (!g_initialized) return;
+    atomic_store(&g_session_cancel, 1);
+    platform_mutex_lock(&g_targets_lock);
+    for (PsTargetRecord *r = g_targets; r; r = r->next)
+        atomic_store(&r->cancel, 1);
+    platform_mutex_unlock(&g_targets_lock);
+}
+
+int portscan_is_running(void) {
+    return atomic_load(&g_session_running) ? 1 : 0;
+}
+
+int portscan_session_target_count(void) {
+    if (!g_initialized) return 0;
+    platform_mutex_lock(&g_targets_lock);
+    int n = g_target_count;
+    platform_mutex_unlock(&g_targets_lock);
+    return n;
+}
+
+/* ---------- Public: sonuç okuma ---------- */
+static PsTargetRecord *_find_target_locked(const char *ip) {
+    for (PsTargetRecord *r = g_targets; r; r = r->next)
+        if (strcmp(r->target_ip, ip) == 0) return r;
+    return NULL;
+}
+
+static void _snapshot_copy(const PortScanResults *src, PortScanResults *dst) {
+    _free_results_ports(dst);
+    *dst = *src;
+    dst->ports = NULL;
+    dst->ports_count = 0;
+    dst->ports_capacity = 0;
+    if (src->ports_count > 0 && src->ports) {
+        size_t bytes = (size_t)src->ports_count * sizeof(PortResult);
+        dst->ports = (PortResult *)malloc(bytes);
+        if (dst->ports) {
+            memcpy(dst->ports, src->ports, bytes);
+            dst->ports_count = src->ports_count;
+            dst->ports_capacity = src->ports_count;
+        }
+    }
+}
+
+int portscan_get_results(const char *target_ip, PortScanResults *out) {
+    if (!g_initialized || !target_ip || !out) return 0;
+    platform_mutex_lock(&g_targets_lock);
+    PsTargetRecord *r = _find_target_locked(target_ip);
+    if (!r) {
+        platform_mutex_unlock(&g_targets_lock);
+        return 0;
+    }
+    platform_mutex_lock(&r->lock);
+    _snapshot_copy(&r->data, out);
+    platform_mutex_unlock(&r->lock);
+    platform_mutex_unlock(&g_targets_lock);
+    return 1;
+}
+
+int portscan_get_results_if_changed(const char *target_ip,
+                                    uint64_t *generation,
+                                    PortScanResults *out) {
+    if (!g_initialized || !target_ip || !generation || !out) return 0;
+    platform_mutex_lock(&g_targets_lock);
+    PsTargetRecord *r = _find_target_locked(target_ip);
+    if (!r) {
+        platform_mutex_unlock(&g_targets_lock);
+        return 0;
+    }
+    platform_mutex_lock(&r->lock);
+    if (r->data.generation == *generation) {
+        platform_mutex_unlock(&r->lock);
+        platform_mutex_unlock(&g_targets_lock);
+        return 0;
+    }
+    _snapshot_copy(&r->data, out);
+    *generation = r->data.generation;
+    platform_mutex_unlock(&r->lock);
+    platform_mutex_unlock(&g_targets_lock);
+    return 1;
+}
+
+int portscan_get_all_results(PortScanTargetSummary *out, int max) {
+    if (!g_initialized || !out || max <= 0) return 0;
+    platform_mutex_lock(&g_targets_lock);
+    int n = 0;
+    for (PsTargetRecord *r = g_targets; r && n < max; r = r->next) {
+        platform_mutex_lock(&r->lock);
+        PortScanTargetSummary *s = &out[n];
+        memset(s, 0, sizeof(*s));
+        strncpy(s->target_ip, r->target_ip, MAX_IP_LEN - 1);
+        s->scan_type          = r->data.scan_type;
+        s->is_scanning        = r->data.is_scanning;
+        s->scan_complete      = r->data.scan_complete;
+        s->cancelled          = r->data.cancelled;
+        s->open_count         = r->data.open_count;
+        s->closed_count       = r->data.closed_count;
+        s->filtered_count     = r->data.filtered_count;
+        s->open_filtered_count= r->data.open_filtered_count;
+        s->unfiltered_count   = r->data.unfiltered_count;
+        s->total_scanned      = r->data.total_scanned;
+        s->total_target_ports = r->data.total_target_ports;
+        s->results_overflow   = r->data.results_overflow;
+        s->degraded_mask      = r->data.degraded_mask;
+        s->scan_time_sec      = r->data.scan_time_sec;
+        s->generation         = r->data.generation;
+        platform_mutex_unlock(&r->lock);
+        n++;
+    }
+    platform_mutex_unlock(&g_targets_lock);
+    return n;
+}
+
+void portscan_free_results(PortScanResults *out) {
+    if (!out) return;
+    _free_results_ports(out);
+    memset(out, 0, sizeof(*out));
+}
+
+/* ---------- Geriye dönük uyumlu sarmalayıcılar ---------- */
 void portscan_start(const char *target_ip, PortScanType type,
                     int start_port, int end_port) {
-    if (g_results.is_scanning) return;
-    int total = end_port - start_port + 1;
-    if (total <= 0 || total > 65535) return;
-    g_scanner_running = 1;
-
-    ScanManagerData *md = malloc(sizeof(ScanManagerData));
-    strncpy(md->ip_str, target_ip, MAX_IP_LEN - 1);
-    md->type       = type;
-    md->port_count = total;
-    md->ports      = malloc(total * sizeof(int));
-    for (int i = 0; i < total; i++) md->ports[i] = start_port + i;
-
-    platform_thread_t t;
-    platform_thread_create(&t, _scan_manager, md);
-    platform_thread_detach(t);
+    if (!target_ip) return;
+    PortSpec spec;
+    portscan_spec_range(&spec, start_port, end_port);
+    const char *targets[1] = { target_ip };
+    portscan_start_multi(targets, 1, type, &spec, PS_MODE_SEQUENTIAL);
 }
 
 void portscan_start_top(const char *target_ip, PortScanType type) {
-    static const int top[] = {
-        21,22,23,25,53,80,110,111,135,139,143,389,443,445,465,500,502,514,
-        587,593,631,636,993,995,1080,1194,1433,1521,1723,2049,2222,2375,2376,
-        3306,3389,5432,5900,5985,5986,6379,8080,8443,9000,9090,9200,10000,
-        11211,27017,0
-    };
-    if (g_results.is_scanning) return;
-    g_scanner_running = 1;
-    int n = 0; while (top[n]) n++;
-
-    ScanManagerData *md = malloc(sizeof(ScanManagerData));
-    strncpy(md->ip_str, target_ip, MAX_IP_LEN - 1);
-    md->type       = type;
-    md->port_count = n;
-    md->ports      = malloc(n * sizeof(int));
-    memcpy(md->ports, top, n * sizeof(int));
-
-    platform_thread_t t;
-    platform_thread_create(&t, _scan_manager, md);
-    platform_thread_detach(t);
+    if (!target_ip) return;
+    PortSpec spec;
+    portscan_spec_top(&spec, PS_TOP_PORTS_COUNT);
+    const char *targets[1] = { target_ip };
+    portscan_start_multi(targets, 1, type, &spec, PS_MODE_SEQUENTIAL);
 }
 
 void portscan_start_list(const char *target_ip, PortScanType type,
                          const int *ports, int port_count) {
-    if (g_results.is_scanning || !ports || port_count <= 0) return;
-    g_scanner_running = 1;
-
-    ScanManagerData *md = malloc(sizeof(ScanManagerData));
-    strncpy(md->ip_str, target_ip, MAX_IP_LEN - 1);
-    md->type       = type;
-    md->port_count = port_count;
-    md->ports      = malloc(port_count * sizeof(int));
-    memcpy(md->ports, ports, port_count * sizeof(int));
-
-    platform_thread_t t;
-    platform_thread_create(&t, _scan_manager, md);
-    platform_thread_detach(t);
+    if (!target_ip || !ports || port_count <= 0) return;
+    PortSpec spec;
+    portscan_spec_list(&spec, ports, port_count);
+    const char *targets[1] = { target_ip };
+    portscan_start_multi(targets, 1, type, &spec, PS_MODE_SEQUENTIAL);
 }
-
-void portscan_get_results(PortScanResults *out) {
-    platform_mutex_lock(&g_results.lock);
-    memcpy(out, &g_results, sizeof(PortScanResults));
-    platform_mutex_unlock(&g_results.lock);
-}
-
-void portscan_stop(void) {
-    g_scanner_running = 0;
-}
-

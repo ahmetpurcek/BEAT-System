@@ -611,6 +611,156 @@ int sn_surface_scan(void) {
     return n;
 }
 
+/* ==================== Rapor ==================== */
+
+/* Markdown tablo hucrelerinde | ve satir sonunu etkisizlestir. */
+static void md_safe(const char *in, char *out, int len) {
+    int o = 0;
+    if (!in) in = "";
+    for (int i = 0; in[i] && o < len - 1; i++) {
+        char c = in[i];
+        if (c == '|') c = '/';
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        out[o++] = c;
+    }
+    out[o] = '\0';
+}
+
+static int finding_cvss_cmp(const void *a, const void *b) {
+    const SnFinding *x = (const SnFinding *)a;
+    const SnFinding *y = (const SnFinding *)b;
+    if (x->cvss < y->cvss) return 1;
+    if (x->cvss > y->cvss) return -1;
+    return 0;
+}
+
+/* Bulgulari ve hedefleri Markdown rapora yazar; g_st.report_path gunceller.
+ * Donus: 0 basarili, -1 dosya acilamadi. */
+static int sn_report_write(void) {
+    SnTarget ts[SN_MAX_TARGETS];
+    SnFinding fs[SN_MAX_FINDINGS];
+    int nt = sn_get_targets(ts, SN_MAX_TARGETS);
+    int nf = sn_get_findings(fs, SN_MAX_FINDINGS);
+    if (nf > 1) qsort(fs, (size_t)nf, sizeof(fs[0]), finding_cvss_cmp);
+
+    if (mkdir("sentinel_evidence", 0755) != 0 && errno != EEXIST)
+        sn_logf("rapor: sentinel_evidence olusturulamadi (%s)", strerror(errno));
+
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    char stamp[32], human[64];
+    strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+    strftime(human, sizeof(human), "%Y-%m-%d %H:%M:%S", &tm);
+
+    char scope[SN_IP_LEN];
+    if (nt == 1) snprintf(scope, sizeof(scope), "%s", ts[0].ip);
+    else         snprintf(scope, sizeof(scope), "multi");
+
+    char path[SN_PATH_LEN];
+    snprintf(path, sizeof(path), "sentinel_evidence/REPORT_%s_%s.md", scope, stamp);
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        sn_logf("rapor: %s yazilamadi (%s)", path, strerror(errno));
+        return -1;
+    }
+
+    fprintf(f, "# SENTINEL v%d raporu\n\n", SN_VERSION);
+    fprintf(f, "- Tarih: %s\n", human);
+    fprintf(f, "- Kapsam: %s (%d hedef)\n", scope, nt);
+    fprintf(f, "- Bulgu: %d (dogrulanmis: %d, aday: %d)\n",
+            nf, g_st.confirmed, g_st.candidates);
+    fprintf(f, "- Agresiflik: %d/3, cloud=%s, fuzz=%s, pivot=%s\n\n",
+            g_cfg.aggressiveness,
+            g_cfg.cloud_enabled ? "acik" : "kapali",
+            g_cfg.fuzz_enabled ? "acik" : "kapali",
+            g_cfg.pivot_enabled ? "ACIK" : "kapali");
+
+    fprintf(f, "## 1. Hedefler\n\n");
+    if (nt <= 0) {
+        fprintf(f, "_Hedef bulunamadi._\n\n");
+    } else {
+        fprintf(f, "| IP | MAC | Uretici | Model | HTTP | RTSP | ONVIF | Guven |\n");
+        fprintf(f, "|---|---|---|---|---|---|---|---|\n");
+        for (int i = 0; i < nt; i++) {
+            char mac[64], ven[96], mod[96];
+            md_safe(ts[i].mac, mac, sizeof(mac));
+            md_safe(ts[i].vendor, ven, sizeof(ven));
+            md_safe(ts[i].model, mod, sizeof(mod));
+            fprintf(f, "| %s | %s | %s | %s | %d | %d | %d | %d |\n",
+                    ts[i].ip, mac, ven, mod, ts[i].http_port, ts[i].rtsp_port,
+                    ts[i].onvif_port, ts[i].confidence);
+        }
+        fprintf(f, "\n");
+    }
+
+    fprintf(f, "## 2. Bulgular (CVSS azalan)\n\n");
+    if (nf <= 0) {
+        fprintf(f, "_Bulgu yok._\n\n");
+    } else {
+        for (int i = 0; i < nf; i++) {
+            SnFinding *x = &fs[i];
+            char title[SN_TITLE_LEN * 2], sev[16], vec[SN_VEC_LEN * 2];
+            md_safe(x->title, title, sizeof(title));
+            md_safe(x->severity[0] ? x->severity : "bilgi", sev, sizeof(sev));
+            md_safe(x->vector, vec, sizeof(vec));
+            fprintf(f, "### %d. [%s] %s\n\n", i + 1, sev, title);
+            fprintf(f, "- Hedef: %s\n", x->target[0] ? x->target : "(firmware/offline)");
+            fprintf(f, "- Sinif: %s | Durum: %s | CVSS: %.1f | Guven: %d\n",
+                    x->cls[0] ? x->cls : "-", x->status, x->cvss, x->confidence);
+            if (x->cwe[0]) fprintf(f, "- CWE: %s\n", x->cwe);
+            if (vec[0])    fprintf(f, "- Vektor: %s\n", vec);
+            if (x->detail[0]) {
+                fprintf(f, "\n```text\n");
+                fwrite(x->detail, 1, strlen(x->detail), f);
+                fprintf(f, "\n```\n");
+            }
+            fprintf(f, "\n");
+        }
+    }
+
+    fprintf(f, "## 3. Pivot / kimlik tekrar kullanimi\n\n");
+    int pivot_n = 0;
+    for (int i = 0; i < nf; i++) {
+        if (strstr(fs[i].cls, "pivot") == NULL) continue;
+        pivot_n++;
+        fprintf(f, "- %s - %s (CVSS %.1f, %s)\n",
+                fs[i].target[0] ? fs[i].target : "?", fs[i].title,
+                fs[i].cvss, fs[i].status);
+    }
+    if (!pivot_n) fprintf(f, "_Pivot bulgusu yok (kapali veya dogrulanmis kimlik yok)._\n");
+    fprintf(f, "\n");
+
+    fprintf(f, "## 4. Firmware analizi\n\n");
+    if (!g_st.fw_loaded) {
+        fprintf(f, "_Firmware imaji analiz edilmedi._\n\n");
+    } else {
+        char p[SN_PATH_LEN * 2];
+        md_safe(g_st.fw.path, p, sizeof(p));
+        fprintf(f, "- Imaj: %s\n", p[0] ? p : "-");
+        fprintf(f, "- SHA256: %s\n", g_st.fw.sha256[0] ? g_st.fw.sha256 : "-");
+        fprintf(f, "- Container: %s | FS: %s | Sifreli: %s\n",
+                g_st.fw.container[0] ? g_st.fw.container : "-",
+                g_st.fw.filesystem[0] ? g_st.fw.filesystem : "-",
+                g_st.fw.encrypted ? "evet" : "hayir");
+        fprintf(f, "- Derinlik: %d | Dosya: %d | Binary: %d\n",
+                g_st.fw.depth, g_st.fw.files, g_st.fw.binaries);
+        fprintf(f, "- Secret: %d | Guvensiz cagri: %d | Preauth aday: %d\n\n",
+                g_st.fw.secrets, g_st.fw.unsafe_calls, g_st.fw.preauth_candidates);
+    }
+
+    fprintf(f, "---\n");
+    fprintf(f, "_Bu rapor SENTINEL tarafindan yetkili test kapsaminda uretilmistir. "
+               "Dogrulanmamis bulgular aday olarak isaretlidir._\n");
+    fclose(f);
+
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    snprintf(g_st.report_path, sizeof(g_st.report_path), "%s", path);
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("rapor yazildi: %s (%d bulgu, %d hedef)", path, nf, nt);
+    return 0;
+}
+
 /* ==================== Orkestrator ==================== */
 
 typedef struct {
@@ -726,8 +876,14 @@ static void *orchestrator_main(void *arg) {
         (void)rc;
     }
 
-    if (!g_stop_req)
-        set_phase(SN_PH_REPORT, SPS_SKIPPED, "rapor devre disi (anlik mod)");
+    if (!g_stop_req) {
+        if (sn_report_write() == 0)
+            set_phase(SN_PH_REPORT, SPS_OK, "rapor yazildi");
+        else
+            set_phase(SN_PH_REPORT, SPS_FAILED, "rapor yazilamadi");
+    } else {
+        set_phase(SN_PH_REPORT, SPS_SKIPPED, "durduruldu - rapor yazilmadi");
+    }
 
     if (g_lock_ready) platform_mutex_lock(&g_lock);
     g_st.phase = SN_PH_DONE;

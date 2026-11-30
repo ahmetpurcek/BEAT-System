@@ -202,6 +202,10 @@ void sn_shutdown(void);
 int  sn_load_config(const char *path);
 int  sn_get_fuzz_config(int *rate, int *max);
 int  sn_set_fuzz_config(int rate, int max);
+int  sn_set_aggressiveness(int level);      /* 1 sessiz .. 3 agresif */
+int  sn_set_pivot_enabled(int enabled);     /* varsayilan 0 */
+int  sn_set_firmware_image(const char *path);
+int  sn_set_window(const char *window_str); /* "HH:MM-HH:MM" veya "" */
 
 /* ========== Orkestrator ========== */
 int  sn_start_run(void);          /* arka plan thread, 0 = basladi */

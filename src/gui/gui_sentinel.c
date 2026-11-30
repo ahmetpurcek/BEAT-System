@@ -46,7 +46,7 @@ typedef struct {
   char     info[192];
 } GcEntry;
 
-typedef enum { SN_SUB_CAM = 0, SN_SUB_WATCH, SN_SUB_COUNT } SnSubTab;
+typedef enum { SN_SUB_CAM = 0, SN_SUB_WATCH, SN_SUB_ENGINE, SN_SUB_COUNT } SnSubTab;
 
 /* ===== Modul durumu ===== */
 static GcEntry g_cam[GC_MAX];
@@ -66,6 +66,17 @@ static char    g_cam_target[64] = {0};
 static int     g_cam_target_edit = 0;
 static SnSubTab g_sn_sub = SN_SUB_CAM;
 static float    g_sn_watch_scroll = 0.0f;
+/* Motor alt sekmesi */
+static int   g_sn_aggr = 2;
+static int   g_sn_pivot = 0;
+static char  g_sn_fw_path[SN_PATH_LEN] = {0};
+static char  g_sn_window[32] = {0};
+static int   g_sn_fw_edit = 0;
+static int   g_sn_window_edit = 0;
+static int   g_sn_find_desc = 1;
+static float g_sn_log_scroll = 0.0f;
+static float g_sn_find_scroll = 0.0f;
+static char  g_sn_engine_msg[160] = {0};
 
 /* ===== Dosya ici prototipler ===== */
 static const char *gc_state_text(GcState s);
@@ -94,6 +105,8 @@ static void sn_subtab_bar(int y0);
 static int sn_draw_vulns(int x, int y, const GcEntry *e, int maxw, int ylimit);
 static void sn_draw_cam_detail(int rx, int ry, int rw, int rh);
 static void sn_draw_watch(int W, int py, int panel_h);
+static void sn_draw_engine(int W, int py, int panel_h);
+static void sn_engine_apply_settings(void);
 
 static const char *gc_state_text(GcState s) {
   switch (s) {
@@ -420,6 +433,8 @@ static void gc_poll_streams(void) {
 /* Kamera modülü public yaşam döngüsü (gui_init/cleanup/draw'dan çağrılır) */
 void gui_camera_init(void) {
   if (g_cam_ready) return;
+  /* Motoru GUI acilisinda bir kez hazirla; sentinel.yaml aranmaz. */
+  sn_init(NULL);
   sentinel_discovery_init();
   sentinel_access_init();
   sentinel_video_system_init();
@@ -431,6 +446,8 @@ void gui_camera_init(void) {
 
 void gui_camera_cleanup(void) {
   if (!g_cam_ready) return;
+  sn_stop_run();
+  sn_shutdown();
   for (int i = 0; i < g_cam_n; i++) gc_close_stream(&g_cam[i]);
   sentinel_video_system_shutdown();
   sentinel_access_shutdown();
@@ -550,8 +567,8 @@ static void sn_clip(const char *in, char *out, int olen, int maxw, int size) {
 
 /* Alt sekme cubugu — SENTINEL Kameralar / Izleme. */
 static void sn_subtab_bar(int y0) {
-  const char *lbl[] = { "Kameralar", "İzleme" };
-  Color clr[] = { COLOR_GREEN, COLOR_ACCENT };
+  const char *lbl[] = { "Kameralar", "İzleme", "Motor" };
+  Color clr[] = { COLOR_GREEN, COLOR_ACCENT, COLOR_RED };
   int stx = 16;
   for (int i = 0; i < SN_SUB_COUNT; i++) {
     int sw = MeasureText(lbl[i], 12) + 30;
@@ -819,6 +836,273 @@ static void sn_draw_watch(int W, int py, int panel_h) {
                         content_h, &g_sn_watch_scroll);
 }
 
+/* ========== Motor alt sekmesi ========== */
+
+static Color sn_phase_color(SnPhaseState s) {
+  switch (s) {
+    case SPS_RUNNING: return COLOR_ACCENT;
+    case SPS_OK:      return COLOR_GREEN;
+    case SPS_SKIPPED: return COLOR_AMBER;
+    case SPS_FAILED:  return COLOR_RED;
+    default:          return COLOR_TEXT_DIM;
+  }
+}
+
+static const char *sn_phase_state_text(SnPhaseState s) {
+  switch (s) {
+    case SPS_RUNNING: return "CALISIYOR";
+    case SPS_OK:      return "TAMAM";
+    case SPS_SKIPPED: return "ATLANDI";
+    case SPS_FAILED:  return "HATA";
+    default:          return "BEKLIYOR";
+  }
+}
+
+static Color sn_sev_color(const SnFinding *f) {
+  if (!strcmp(f->severity, "kritik")) return COLOR_RED;
+  if (!strcmp(f->severity, "yuksek")) return (Color){255, 110, 70, 255};
+  if (!strcmp(f->severity, "orta"))   return COLOR_AMBER;
+  if (!strcmp(f->severity, "dusuk"))  return COLOR_ACCENT;
+  return COLOR_TEXT_DIM;
+}
+
+static int sn_find_cmp(const void *a, const void *b) {
+  double ca = ((const SnFinding *)a)->cvss;
+  double cb = ((const SnFinding *)b)->cvss;
+  int r = (ca < cb) ? 1 : (ca > cb) ? -1 : 0;
+  return g_sn_find_desc ? r : -r;
+}
+
+/* GUI alanlarini cekirdek konfigurasyonuna uygular. */
+static void sn_engine_apply_settings(void) {
+  sn_set_aggressiveness(g_sn_aggr);
+  sn_set_pivot_enabled(g_sn_pivot);
+  sn_set_firmware_image(g_sn_fw_path);
+  if (sn_set_window(g_sn_window) != 0)
+    snprintf(g_sn_engine_msg, sizeof(g_sn_engine_msg),
+             "Zaman penceresi gecersiz (ornek: 22:00-06:00).");
+  else
+    snprintf(g_sn_engine_msg, sizeof(g_sn_engine_msg), "Ayarlar uygulandi.");
+}
+
+static void sn_draw_engine(int W, int py, int panel_h) {
+  SnStatus st;
+  sn_get_status(&st);
+
+  int lx = 16, lw = (W < 1100) ? 272 : 300;
+  DrawRoundedPanel((Rectangle){(float)lx, (float)py, (float)lw, (float)panel_h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 150));
+
+  int x = lx + 14, cw = lw - 28;
+  int y = py + 12;
+  DrawTextC("SENTINEL MOTORU", x, y, 12, COLOR_RED);
+  DrawTextC("v" SN_VERSION, x + cw - 30, y + 1, 9, COLOR_TEXT_DIM);
+  y += 22;
+
+  const char *run_txt = st.run_active ? "CALISIYOR" : (st.run_done ? "TAMAMLANDI" : "HAZIR");
+  Color run_clr = st.run_active ? COLOR_ACCENT : (st.run_done ? COLOR_GREEN : COLOR_TEXT_SEC);
+  DrawCircle(x + 4, y + 6, 4, run_clr);
+  DrawTextC(run_txt, x + 14, y, 10, run_clr);
+  char pct[32];
+  snprintf(pct, sizeof(pct), "%%%d", st.progress);
+  DrawTextC(pct, x + cw - MeasureText(pct, 9), y + 1, 9, COLOR_TEXT_SEC);
+  y += 16;
+
+  DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)cw, 6.0f}, 0.5f, 4,
+                       (Color){18, 18, 22, 255});
+  int fw = (int)(cw * (st.progress < 0 ? 0 : st.progress > 100 ? 100 : st.progress) / 100.0f);
+  if (fw > 0)
+    DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)fw, 6.0f}, 0.5f, 4, run_clr);
+  y += 12;
+
+  if (st.msg[0]) {
+    char fit[200];
+    sn_clip(st.msg, fit, sizeof(fit), cw, 9);
+    DrawTextC(fit, x, y, 9, COLOR_TEXT_SEC);
+  }
+  y += 18;
+
+  int bw = (cw - 8) / 2;
+  Rectangle b_start = {(float)x, (float)y, (float)bw, 26};
+  Rectangle b_stop = {(float)(x + bw + 8), (float)y, (float)bw, 26};
+  if (draw_cam_btn(b_start, "BAŞLAT", COLOR_GREEN, !st.run_active)) {
+    sn_engine_apply_settings();
+    sn_clear_findings();
+    if (sn_start_run() == 0)
+      snprintf(g_sn_engine_msg, sizeof(g_sn_engine_msg), "Motor baslatildi.");
+    else
+      snprintf(g_sn_engine_msg, sizeof(g_sn_engine_msg), "Motor zaten calisiyor.");
+  }
+  if (draw_cam_btn(b_stop, "DURDUR", COLOR_RED, st.run_active)) {
+    sn_stop_run();
+    snprintf(g_sn_engine_msg, sizeof(g_sn_engine_msg), "Durdurma istendi.");
+  }
+  y += 36;
+
+  DrawTextC("AYARLAR", x, y, 10, COLOR_ACCENT2);
+  y += 18;
+  DrawTextC("Agresiflik", x, y, 9, COLOR_TEXT_SEC);
+  int aw = (cw - 12) / 3;
+  const char *albl[] = { "1 SESSIZ", "2 NORMAL", "3 AGRESIF" };
+  for (int i = 0; i < 3; i++) {
+    Rectangle ab = {(float)(x + i * (aw + 6)), (float)(y + 12), (float)aw, 22};
+    if (draw_cam_btn(ab, albl[i], COLOR_ACCENT2, g_sn_aggr != i + 1))
+      g_sn_aggr = i + 1;
+    if (g_sn_aggr == i + 1)
+      DrawRectangleRoundedLinesEx(ab, 0.28f, 4, 1.5f, ui_alpha(COLOR_ACCENT2, 230));
+  }
+  y += 42;
+
+  DrawTextC("Pivot / yatay hareket", x, y, 9, COLOR_TEXT_SEC);
+  Rectangle pb = {(float)(x + cw - 84), (float)(y - 3), 84, 20};
+  if (draw_cam_btn(pb, g_sn_pivot ? "AÇIK" : "KAPALI",
+                   g_sn_pivot ? COLOR_RED : COLOR_TEXT_DIM, 1))
+    g_sn_pivot = !g_sn_pivot;
+  y += 20;
+  DrawTextC("Pivot etkilesimlidir - yalnizca yetkili testte acin.", x, y, 8, COLOR_RED);
+  y += 18;
+
+  DrawTextC("Firmware imaji (yerel yol)", x, y, 9, COLOR_TEXT_SEC);
+  y += 12;
+  Rectangle fb = {(float)x, (float)y, (float)cw, 22};
+  if (GuiTextBox(fb, g_sn_fw_path, sizeof(g_sn_fw_path), g_sn_fw_edit))
+    g_sn_fw_edit = !g_sn_fw_edit;
+  y += 30;
+
+  DrawTextC("Zaman penceresi (HH:MM-HH:MM)", x, y, 9, COLOR_TEXT_SEC);
+  y += 12;
+  Rectangle wb = {(float)x, (float)y, (float)cw, 22};
+  if (GuiTextBox(wb, g_sn_window, sizeof(g_sn_window), g_sn_window_edit))
+    g_sn_window_edit = !g_sn_window_edit;
+  y += 30;
+
+  Rectangle ab2 = {(float)x, (float)y, (float)cw, 24};
+  if (draw_cam_btn(ab2, "AYARLARI UYGULA", COLOR_ACCENT, 1))
+    sn_engine_apply_settings();
+  y += 32;
+
+  if (g_sn_engine_msg[0]) {
+    char fit[220];
+    sn_clip(g_sn_engine_msg, fit, sizeof(fit), cw, 8);
+    DrawTextC(fit, x, y, 8, COLOR_TEXT_SEC);
+    y += 14;
+  }
+  if (st.report_path[0]) {
+    char fit[220];
+    sn_clip(st.report_path, fit, sizeof(fit), cw, 8);
+    DrawTextC("Rapor: ", x, y, 8, COLOR_TEXT_DIM);
+    DrawTextC(fit, x + MeasureText("Rapor: ", 8), y, 8, COLOR_GREEN);
+  }
+
+  /* --- Sag taraf: fazlar + log + bulgular --- */
+  int rx = lx + lw + 8, rw = W - rx - 16;
+  int top_h = 128;
+  int log_h = (panel_h - top_h - 16) * 34 / 100;
+  if (log_h < 110) log_h = 110;
+  if (log_h > 220) log_h = 220;
+  int find_y = py + top_h + 8 + log_h + 8;
+  int find_h = py + panel_h - find_y;
+
+  DrawRoundedPanel((Rectangle){(float)rx, (float)py, (float)rw, (float)top_h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 150));
+  DrawTextC("FAZLAR", rx + 12, py + 8, 10, COLOR_ACCENT2);
+  int cols = 2;
+  int pcw = (rw - 24 - 8) / cols;
+  for (int p = SN_PH_SURFACE; p <= SN_PH_REPORT; p++) {
+    int k = p - SN_PH_SURFACE;
+    int col = k % cols, row = k / cols;
+    int px = rx + 12 + col * (pcw + 8);
+    int pyy = py + 26 + row * 20;
+    SnPhaseState ps = st.pstate[p];
+    Color pc = sn_phase_color(ps);
+    DrawCircle(px + 4, pyy + 6, 3, pc);
+    char nm[96], fit[96];
+    snprintf(nm, sizeof(nm), "%s", sn_phase_name((SnPhase)p));
+    sn_clip(nm, fit, sizeof(fit), pcw - 62, 9);
+    DrawTextC(fit, px + 12, pyy, 9, ps == SPS_PENDING ? COLOR_TEXT_DIM : COLOR_TEXT);
+    DrawTextC(sn_phase_state_text(ps), px + pcw - MeasureText(sn_phase_state_text(ps), 8),
+              pyy + 1, 8, pc);
+  }
+
+  /* Canli log */
+  int ly = py + top_h + 8;
+  DrawRoundedPanel((Rectangle){(float)rx, (float)ly, (float)rw, (float)log_h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 150));
+  DrawTextC("CANLI LOG", rx + 12, ly + 8, 10, COLOR_ACCENT2);
+  DrawTextC("sn_get_log()  ·  en yeni ustte", rx + 92, ly + 9, 8, COLOR_TEXT_DIM);
+
+  Rectangle lr = {(float)(rx + 10), (float)(ly + 24), (float)(rw - 20), (float)(log_h - 32)};
+  DrawRectangleRounded(lr, 0.03f, 4, COLOR_TERMINAL_BG);
+  static char logl[SN_MAX_LOG][256];
+  int ln = sn_get_log(logl, SN_MAX_LOG);
+  int lh = 12, lrows = (int)(lr.height - 8) / lh;
+  if (lrows < 1) lrows = 1;
+  float lmax = (ln > lrows) ? (float)(ln - lrows) : 0.0f;
+  if (CheckCollisionPointRec(GetMousePosition(), lr)) {
+    g_sn_log_scroll -= GetMouseWheelMove() * 3.0f;
+    if (g_sn_log_scroll < 0) g_sn_log_scroll = 0;
+    if (g_sn_log_scroll > lmax) g_sn_log_scroll = lmax;
+  }
+  int l0 = (int)g_sn_log_scroll;
+  BeginScissorModeScaled((int)lr.x, (int)lr.y, (int)lr.width, (int)lr.height);
+  for (int i = 0; i < lrows && l0 + i < ln; i++) {
+    const char *s = logl[l0 + i];
+    Color lc = COLOR_TEXT_SEC;
+    if (strstr(s, "basarisiz") || strstr(s, "HATA") || strstr(s, "hata")) lc = COLOR_RED;
+    else if (strstr(s, ">>>") || strstr(s, "baslatildi")) lc = COLOR_ACCENT;
+    else if (strstr(s, "tamam") || strstr(s, "yazildi")) lc = COLOR_GREEN;
+    char fit[300];
+    sn_clip(s, fit, sizeof(fit), (int)lr.width - 12, 9);
+    DrawTextC(fit, (int)lr.x + 6, (int)lr.y + 4 + i * lh, 9, lc);
+  }
+  EndScissorMode();
+
+  /* Bulgular */
+  DrawRoundedPanel((Rectangle){(float)rx, (float)find_y, (float)rw, (float)find_h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 150));
+  char fh[64];
+  snprintf(fh, sizeof(fh), "BULGULAR (%d)", st.finding_count);
+  DrawTextC(fh, rx + 12, find_y + 8, 10, COLOR_ACCENT2);
+  Rectangle sb = {(float)(rx + rw - 96), (float)(find_y + 4), 84, 18};
+  if (draw_cam_btn(sb, g_sn_find_desc ? "CVSS ↓" : "CVSS ↑", COLOR_ACCENT, 1))
+    g_sn_find_desc = !g_sn_find_desc;
+
+  static SnFinding fnd[SN_MAX_FINDINGS];
+  int fn = sn_get_findings(fnd, SN_MAX_FINDINGS);
+  if (fn > 1) qsort(fnd, (size_t)fn, sizeof(fnd[0]), sn_find_cmp);
+
+  Rectangle fr = {(float)(rx + 8), (float)(find_y + 26), (float)(rw - 16), (float)(find_h - 32)};
+  if (fn <= 0) {
+    DrawTextC("Henüz bulgu yok. BAŞLAT ile motoru calistirin.",
+              (int)fr.x + 6, (int)fr.y + 6, 9, COLOR_TEXT_DIM);
+  } else {
+    int rh = 18, rows = (int)fr.height / rh;
+    if (rows < 1) rows = 1;
+    float fmax = (fn > rows) ? (float)(fn - rows) : 0.0f;
+    if (CheckCollisionPointRec(GetMousePosition(), fr)) {
+      g_sn_find_scroll -= GetMouseWheelMove() * 3.0f;
+      if (g_sn_find_scroll < 0) g_sn_find_scroll = 0;
+      if (g_sn_find_scroll > fmax) g_sn_find_scroll = fmax;
+    }
+    int f0 = (int)g_sn_find_scroll;
+    BeginScissorModeScaled((int)fr.x, (int)fr.y, (int)fr.width, (int)fr.height);
+    for (int i = 0; i < rows && f0 + i < fn; i++) {
+      SnFinding *f = &fnd[f0 + i];
+      int ry2 = (int)fr.y + i * rh;
+      Color sc = sn_sev_color(f);
+      DrawRectangle((int)fr.x + 2, ry2 + 3, 3, rh - 7, sc);
+      char lbl[260], fit[260];
+      snprintf(lbl, sizeof(lbl), "%s  %s", f->target[0] ? f->target : "offline", f->title);
+      sn_clip(lbl, fit, sizeof(fit), (int)fr.width - 118, 9);
+      DrawTextC(fit, (int)fr.x + 10, ry2 + 2, 9, COLOR_TEXT);
+      char cv[48];
+      snprintf(cv, sizeof(cv), "%.1f  %s", f->cvss, f->severity[0] ? f->severity : "-");
+      DrawTextC(cv, (int)(fr.x + fr.width - MeasureText(cv, 8) - 6), ry2 + 3, 8, sc);
+    }
+    EndScissorMode();
+  }
+}
+
 /* ========== SENTINEL sekmesi ========== */
 void draw_panel_sentinel(int W, int H) {
   int y0 = 86;
@@ -834,8 +1118,10 @@ void draw_panel_sentinel(int W, int H) {
     gui_camera_draw_list_panel(16, py, list_w, panel_h);
     sn_draw_cam_detail(16 + list_w + 8, py,
                        W - (16 + list_w + 8) - 16, panel_h);
-  } else {
+  } else if (g_sn_sub == SN_SUB_WATCH) {
     sn_draw_watch(W, py, panel_h);
+  } else {
+    sn_draw_engine(W, py, panel_h);
   }
 
   /* Kisa durum bildirimi (alt sag) — yalnizca mesaj degistiginde 6 sn gorunur */

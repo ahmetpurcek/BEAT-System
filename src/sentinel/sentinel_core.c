@@ -374,6 +374,47 @@ int sn_set_fuzz_config(int rate, int max) {
     return 0;
 }
 
+int sn_set_aggressiveness(int level) {
+    if (level < 1 || level > 3) return -1;
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    g_cfg.aggressiveness = level;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("konfigurasyon: agresiflik=%d", level);
+    return 0;
+}
+
+int sn_set_pivot_enabled(int enabled) {
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    g_cfg.pivot_enabled = enabled ? 1 : 0;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("konfigurasyon: pivot=%s", enabled ? "ACIK" : "kapali");
+    return 0;
+}
+
+int sn_set_firmware_image(const char *path) {
+    if (!path || strlen(path) >= SN_PATH_LEN) return -1;
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    snprintf(g_cfg.firmware_image, sizeof(g_cfg.firmware_image), "%s", path);
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("konfigurasyon: firmware_image=%s", path[0] ? path : "(bos)");
+    return 0;
+}
+
+int sn_set_window(const char *window_str) {
+    if (!window_str || strlen(window_str) >= sizeof(g_cfg.window)) return -1;
+    if (window_str[0]) {
+        int h1 = -1, m1 = -1, h2 = -1, m2 = -1;
+        if (sscanf(window_str, "%d:%d-%d:%d", &h1, &m1, &h2, &m2) != 4) return -1;
+        if (h1 < 0 || h1 > 23 || h2 < 0 || h2 > 23 ||
+            m1 < 0 || m1 > 59 || m2 < 0 || m2 > 59) return -1;
+    }
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    snprintf(g_cfg.window, sizeof(g_cfg.window), "%s", window_str);
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("konfigurasyon: zaman penceresi=%s", window_str[0] ? window_str : "(tum gun)");
+    return 0;
+}
+
 /* ==================== Init / shutdown ==================== */
 
 int sn_init(const char *cfg_path) {
@@ -392,7 +433,7 @@ int sn_init(const char *cfg_path) {
     cfg_apply_section_defaults();
 
     /* Kalici kayit YOK: her sey anlik, bellek ici; diske tek bayt yazilmaz. */
-    sn_logf("bellek ici mod (kalici kayit / rapor devre disi)");
+    sn_logf("bellek ici mod (kalici kayit yok; rapor sentinel_evidence/ altina yazilir)");
 
     sn_logf("SENTINEL %s hazir (agresiflik=%d, cloud=%d, fuzz=%d)",
             SN_VERSION, g_cfg.aggressiveness, g_cfg.cloud_enabled, g_cfg.fuzz_enabled);
@@ -665,7 +706,7 @@ static int sn_report_write(void) {
         return -1;
     }
 
-    fprintf(f, "# SENTINEL v%d raporu\n\n", SN_VERSION);
+    fprintf(f, "# SENTINEL v%s raporu\n\n", SN_VERSION);
     fprintf(f, "- Tarih: %s\n", human);
     fprintf(f, "- Kapsam: %s (%d hedef)\n", scope, nt);
     fprintf(f, "- Bulgu: %d (dogrulanmis: %d, aday: %d)\n",
@@ -776,6 +817,15 @@ static void set_phase(SnPhase p, SnPhaseState s, const char *msg) {
     g_st.pstate[p] = s;
     if (msg) snprintf(g_st.msg, sizeof(g_st.msg), "%s", msg);
     if (g_lock_ready) platform_mutex_unlock(&g_lock);
+
+    /* Terminal logu ve GUI halka tamponu ayni kaynaktan beslenir; faz
+     * gecislerini burada gorunur kil ki sn_get_log() ile dogrulanabilsin. */
+    if (s == SPS_OK)
+        sn_logf("faz tamam: %s", sn_phase_name(p));
+    else if (s == SPS_FAILED)
+        sn_logf("faz HATA: %s (%s)", sn_phase_name(p), msg ? msg : "-");
+    else if (s == SPS_SKIPPED)
+        sn_logf("faz atlandi: %s (%s)", sn_phase_name(p), msg ? msg : "-");
 }
 
 static void *orchestrator_main(void *arg) {

@@ -1391,8 +1391,9 @@ int portscan_parse_ports(const char *text, PortSpec *out,
         }
         if (!ok) break;
 
+        /* Virgül veya boşluk ayırıcı kabul edilir: "80 445 5984". */
         while (*p == ' ' || *p == '\t') p++;
-        if (*p && *p != ',') {
+        if (*p && *p != ',' && !isdigit((unsigned char)*p)) {
             PS_ERR("Beklenmeyen karakter: '%c'", *p);
             ok = 0;
             break;
@@ -2204,12 +2205,26 @@ static int _wait_tcp_reply(PsWorker *w, uint32_t target_ip, int tport, int sport
 }
 
 /* ---------- Banner / ürün çıkarma ---------- */
+/*
+ * Banner tek satıra indirilir: CR/LF ve kontrol karakterleri boşluğa
+ * çevrilir, ardışık boşluklar sadeleştirilir, sonda boşluk bırakılmaz.
+ */
 static void _sanitize_banner(char *s) {
+    int w = 0;
+    int last_space = 0;
     for (int i = 0; s[i]; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (c < 32 && c != '\n' && c != '\r' && c != '\t') s[i] = '.';
-        if (c == 127) s[i] = '.';
+        if (c < 32 || c == 127) c = ' ';
+        if (c == ' ') {
+            if (w == 0 || last_space) continue;
+            last_space = 1;
+        } else {
+            last_space = 0;
+        }
+        s[w++] = (char)c;
     }
+    while (w > 0 && s[w - 1] == ' ') w--;
+    s[w] = '\0';
 }
 
 static void _extract_product(const char *banner, PortResult *pr) {

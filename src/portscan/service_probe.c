@@ -57,12 +57,27 @@ static void sp_trim(char *s) {
     if (p != s) memmove(s, p, strlen(p) + 1);
 }
 
+/*
+ * Banner/info tek satıra indirilir: CR/LF ve diğer kontrol karakterleri
+ * boşluğa çevrilir, ardışık boşluklar sadeleştirilir. Böylece GUI'de metin
+ * satır kaydırmaz, komşu satırların üstüne binmez.
+ */
 static void sp_sanitize(char *s) {
+    int w = 0;
+    int last_space = 0;
     for (int i = 0; s[i]; i++) {
         unsigned char c = (unsigned char)s[i];
-        if ((c < 32 && c != '\n' && c != '\r' && c != '\t') || c == 127)
-            s[i] = '.';
+        if (c < 32 || c == 127) c = ' ';
+        if (c == ' ') {
+            if (w == 0 || last_space) continue;
+            last_space = 1;
+        } else {
+            last_space = 0;
+        }
+        s[w++] = (char)c;
     }
+    while (w > 0 && s[w - 1] == ' ') w--;
+    s[w] = '\0';
 }
 
 static int sp_connect(const char *ip, int port, int tmo) {

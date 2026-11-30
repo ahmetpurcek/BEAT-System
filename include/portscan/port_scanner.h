@@ -51,6 +51,7 @@ typedef struct {
     int  ttl_min;               /* TTL varyasyonu alt sınırı */
     int  ttl_max;               /* TTL varyasyonu üst sınırı */
     int  adaptive_timeout;      /* SRTT/RTTVAR tabanlı dinamik timeout */
+    int  service_detect;        /* açık portlarda servis/sürüm tespiti */
 } StealthConfig;
 
 #define STEALTH_CONFIG_DEFAULT { \
@@ -68,7 +69,8 @@ typedef struct {
     .randomize_port_order= 1,      \
     .ttl_min             = 48,     \
     .ttl_max             = 128,    \
-    .adaptive_timeout    = 1       \
+    .adaptive_timeout    = 1,      \
+    .service_detect      = 1       \
 }
 
 /* ========== Tarama Tipleri ========== */
@@ -119,13 +121,15 @@ typedef struct {
     PortStatus  status;
     char        service[32];
     char        product[64];       /* örn: OpenSSH, Apache httpd */
-    char        version[32];       /* örn: 8.9p1, 2.4.57 */
+    char        version[48];       /* örn: 8.9p1, 2.4.57 */
+    char        info[160];         /* TLS sürümü, sertifika CN, başlık ... */
     char        banner[PS_MAX_BANNER];
     double      rtt_ms;
     int         ttl;
     int         is_ssl;            /* SSL/TLS üzerinden mi */
     int         is_auth_required;  /* kimlik doğrulama gerekiyor mu */
-    char        os_hint[32];       /* işletim sistemi ipucu */
+    int         version_confidence;/* 0-100 sürüm tespit güveni */
+    char        os_hint[48];       /* işletim sistemi ipucu */
     VulnerabilityNote vulns[8];    /* tespit edilen zafiyetler */
     int         vuln_count;
     PsScanMethod actual_method;    /* bu port için fiilen kullanılan yöntem */
@@ -159,6 +163,8 @@ typedef struct {
     double          scan_time_sec;
     double          actual_pps;           /* ölçülen gerçek paket/saniye */
     int             is_scanning;
+    int             versioning;           /* sürüm tespiti aşaması sürüyor */
+    int             version_detected;     /* sürümü belirlenen port sayısı */
     int             scan_complete;
     int             cancelled;
     char            os_guess[64];
@@ -174,6 +180,7 @@ typedef struct {
     char            target_ip[MAX_IP_LEN];
     PortScanType    scan_type;
     int             is_scanning;
+    int             versioning;
     int             scan_complete;
     int             cancelled;
     int             open_count;

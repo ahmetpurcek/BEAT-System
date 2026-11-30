@@ -18,6 +18,7 @@
  *  - T0-T5 timing template + token-bucket pacing + adaptif RTT timeout
  */
 #include "port_scanner.h"
+#include "service_probe.h"
 #include "utils.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -2982,8 +2983,133 @@ static void _reset_record(PsTargetRecord *r, const SessionData *sd) {
 }
 
 /* ---------- Bir hedefin tüm portlarını tara ---------- */
+/* ---------- Sürüm tespiti aşaması ---------- */
+typedef struct {
+    PsTargetRecord *rec;
+    int            *slots;      /* ports[] içindeki indeksler */
+    int             n;
+    _Atomic int     next;
+    int             timeout_ms;
+} PsVersionCtx;
+
+static void *_version_worker(void *arg) {
+    PsVersionCtx *c = (PsVersionCtx *)arg;
+    char ip[MAX_IP_LEN];
+    strncpy(ip, c->rec->target_ip, MAX_IP_LEN - 1);
+    ip[MAX_IP_LEN - 1] = '\0';
+
+    for (;;) {
+        if (atomic_load(&c->rec->cancel) || atomic_load(&g_session_cancel)) break;
+        int i = atomic_fetch_add(&c->next, 1);
+        if (i >= c->n) break;
+        int idx = c->slots[i];
+
+        int port = 0;
+        char svc[32] = {0};
+        platform_mutex_lock(&c->rec->lock);
+        if (idx < c->rec->data.ports_count) {
+            port = c->rec->data.ports[idx].port;
+            strncpy(svc, c->rec->data.ports[idx].service, sizeof(svc) - 1);
+        }
+        platform_mutex_unlock(&c->rec->lock);
+        if (port <= 0) continue;
+        if (strcmp(svc, "unknown") == 0) svc[0] = '\0';
+
+        ServiceProbeResult sp;
+        int got = service_probe_tcp(ip, port, svc, c->timeout_ms, &sp);
+        if (!got || !sp.service[0]) continue;
+
+        platform_mutex_lock(&c->rec->lock);
+        PortScanResults *d = &c->rec->data;
+        if (idx < d->ports_count && d->ports[idx].port == port) {
+            PortResult *p = &d->ports[idx];
+            if (sp.service[0]) snprintf(p->service, sizeof(p->service), "%s", sp.service);
+            if (sp.product[0]) snprintf(p->product, sizeof(p->product), "%s", sp.product);
+            if (sp.version[0]) snprintf(p->version, sizeof(p->version), "%s", sp.version);
+            if (sp.info[0])    snprintf(p->info, sizeof(p->info), "%s", sp.info);
+            if (sp.banner[0])  snprintf(p->banner, sizeof(p->banner), "%s", sp.banner);
+            if (sp.os_hint[0]) snprintf(p->os_hint, sizeof(p->os_hint), "%s", sp.os_hint);
+            p->is_ssl = sp.is_ssl ? 1 : 0;
+            if (sp.is_auth_required) p->is_auth_required = 1;
+            p->version_confidence = sp.confidence;
+            p->vuln_count = portscan_lookup_vulns(p->service, p->version,
+                                                  p->vulns, 8);
+            if (sp.version[0]) d->version_detected++;
+            d->generation++;
+        }
+        platform_mutex_unlock(&c->rec->lock);
+    }
+    return NULL;
+}
+
+/* Açık portlarda servis/sürüm tespiti; tarama bittikten sonra çalışır. */
+static void _run_version_phase(PsTargetRecord *r, int timeout_ms, int nthreads) {
+    int *slots = NULL;
+    int n = 0;
+
+    platform_mutex_lock(&r->lock);
+    PortScanResults *d = &r->data;
+    d->versioning = 1;
+    d->version_detected = 0;
+    d->generation++;
+    for (int i = 0; i < d->ports_count; i++)
+        if (d->ports[i].status == PORT_OPEN) n++;
+    if (n > 0) {
+        slots = (int *)malloc((size_t)n * sizeof(int));
+        if (slots) {
+            int k = 0;
+            for (int i = 0; i < d->ports_count; i++)
+                if (d->ports[i].status == PORT_OPEN) slots[k++] = i;
+        } else {
+            n = 0;
+        }
+    }
+    platform_mutex_unlock(&r->lock);
+
+    if (n > 0 && slots) {
+        PsVersionCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.rec = r;
+        ctx.slots = slots;
+        ctx.n = n;
+        ctx.timeout_ms = timeout_ms;
+        atomic_store(&ctx.next, 0);
+
+        int nv = nthreads;
+        if (nv > n) nv = n;
+        if (nv > 8) nv = 8;
+        if (nv < 1) nv = 1;
+
+        platform_thread_t th[8];
+        int created[8] = {0};
+        int started = 0;
+        for (int i = 0; i < nv; i++) {
+            if (platform_thread_create(&th[i], _version_worker, &ctx) == 0) {
+                created[i] = 1;
+                started++;
+            }
+        }
+        if (started == 0) {
+            _version_worker(&ctx);   /* thread yok: sıralı çalıştır */
+        } else {
+            for (int i = 0; i < nv; i++)
+                if (created[i]) pthread_join(th[i], NULL);
+        }
+    }
+
+    free(slots);
+
+    platform_mutex_lock(&r->lock);
+    d->versioning = 0;
+    d->total_vulns_found = 0;
+    for (int i = 0; i < d->ports_count; i++)
+        d->total_vulns_found += d->ports[i].vuln_count;
+    d->generation++;
+    platform_mutex_unlock(&r->lock);
+}
+
 static void _run_target(PsTargetRecord *r, const SessionData *sd,
-                        const PsTiming *tm, int nthreads) {
+                        const PsTiming *tm, int nthreads, int vthreads) {
     if (_session_cancelled(r)) {
         _mark_cancelled(r);
         return;
@@ -3079,6 +3205,15 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
     free(created);
     free(ports);
 
+    /* Sürüm tespiti: yalnız TCP tabanlı taramalarda ve açık port varsa. */
+    if (sd->stealth.service_detect && sd->type != PS_SCAN_UDP &&
+        sd->type != PS_SCAN_IP_PROTO) {
+        int vtmo = (int)(1200.0 * tm->timeout_mult);
+        if (vtmo < 400) vtmo = 400;
+        if (vtmo > 4000) vtmo = 4000;
+        _run_version_phase(r, vtmo, vthreads);
+    }
+
     long long sent = atomic_load(&r->packets_sent);
     double elapsed = (_get_time_ms() - t0) / 1000.0;
 
@@ -3105,11 +3240,12 @@ typedef struct {
     const SessionData  *sd;
     PsTiming            tm;
     int                 nthreads;
+    int                 vthreads;
 } TargetRun;
 
 static void *_target_runner(void *arg) {
     TargetRun *tr = (TargetRun *)arg;
-    _run_target(tr->rec, tr->sd, &tr->tm, tr->nthreads);
+    _run_target(tr->rec, tr->sd, &tr->tm, tr->nthreads, tr->vthreads);
     return NULL;
 }
 
@@ -3138,6 +3274,7 @@ static void *_session_manager(void *arg) {
 
         int per = PS_THREAD_BUDGET / wave;
         per = _clamp_int(per, 1, tm.threads);
+        int vth = _clamp_int(8 / wave, 1, 6);
 
         if (runs && ths && created) {
             PsTargetRecord *cur = g_targets;
@@ -3148,11 +3285,12 @@ static void *_session_manager(void *arg) {
                     runs[tc].sd       = sd;
                     runs[tc].tm       = tm;
                     runs[tc].nthreads = per;
+                    runs[tc].vthreads = vth;
                     if (platform_thread_create(&ths[tc], _target_runner,
                                                &runs[tc]) == 0) {
                         created[tc] = 1;
                     } else {
-                        _run_target(cur, sd, &tm, per);
+                        _run_target(cur, sd, &tm, per, vth);
                     }
                     tc++;
                     cur = cur->next;
@@ -3166,7 +3304,7 @@ static void *_session_manager(void *arg) {
             /* Bellek yetersiz: sıralı moda düş. */
             for (PsTargetRecord *r = g_targets; r; r = r->next) {
                 if (atomic_load(&g_session_cancel)) break;
-                _run_target(r, sd, &tm, tm.threads);
+                _run_target(r, sd, &tm, tm.threads, 6);
             }
         }
         free(runs);
@@ -3176,7 +3314,7 @@ static void *_session_manager(void *arg) {
         /* Sıralı kuyruk: bir hedef bitmeden sonraki başlamaz. */
         for (PsTargetRecord *r = g_targets; r; r = r->next) {
             if (atomic_load(&g_session_cancel)) break;
-            _run_target(r, sd, &tm, tm.threads);
+            _run_target(r, sd, &tm, tm.threads, 6);
         }
     }
 
@@ -3561,6 +3699,7 @@ int portscan_get_all_results(PortScanTargetSummary *out, int max) {
         strncpy(s->target_ip, r->target_ip, MAX_IP_LEN - 1);
         s->scan_type          = r->data.scan_type;
         s->is_scanning        = r->data.is_scanning;
+        s->versioning         = r->data.versioning;
         s->scan_complete      = r->data.scan_complete;
         s->cancelled          = r->data.cancelled;
         s->open_count         = r->data.open_count;

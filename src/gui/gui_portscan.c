@@ -69,6 +69,14 @@ static int  g_ps_adaptive = 1;
 static int  g_ps_mode = PS_MODE_PARALLEL;
 static int  g_ps_edit_field = 0;        /* aynı anda tek GuiTextBox düzenlenir */
 static int  g_ps_combo_open = 0;
+static int  g_ps_input_locked = 0;   /* açılır liste açıkken alt kontroller etkileşimsiz */
+static Rectangle g_ps_combo_rect;
+static const char *const *g_ps_combo_items = NULL;
+static int  g_ps_combo_n = 0;
+static int *g_ps_combo_sel = NULL;
+static int  g_ps_combo_changed = 0;
+static int  g_ps_version = 1;         /* servis/sürüm tespiti */
+static int  g_ps_sel_port = 0;
 static char g_ps_msg[160] = "";
 static double g_ps_msg_ts = 0;
 
@@ -125,7 +133,8 @@ static void ps_toggle_target(const char *ip) {
 /* Küçük buton; tıklanırsa 1 */
 static int ps_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled) {
-    int hov = enabled && CheckCollisionPointRec(GetMousePosition(), r);
+    int hov = enabled && !g_ps_input_locked &&
+              CheckCollisionPointRec(GetMousePosition(), r);
     Color bg = active ? ui_alpha(col, 70) : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
     Color bd = active ? ui_alpha(col, 220) : ui_alpha(COLOR_BORDER, 150);
     Color tx = active ? col : (enabled ? COLOR_TEXT_SEC : ui_alpha(COLOR_TEXT_DIM, 120));
@@ -139,7 +148,7 @@ static int ps_chip(Rectangle r, const char *label, int active, Color col,
 
 /* Aç/kapa anahtarı */
 static int ps_switch(Rectangle r, int on, const char *label) {
-    int hov = CheckCollisionPointRec(GetMousePosition(), r);
+    int hov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), r);
     DrawTextC(label, (int)(r.x - ui_text_w(label, 8) - 8),
               (int)(r.y + (r.height - 8) / 2), 8, COLOR_TEXT_SEC);
     DrawRectangleRounded(r, 0.5f, 8, on ? ui_alpha(COLOR_GREEN, 60)
@@ -164,6 +173,15 @@ static void ps_section(int x, int y, const char *title, const char *hint) {
 
 /* Aynı anda tek alan düzenlenebilen metin kutusu */
 static int ps_textbox(int id, Rectangle r, char *buf, int sz) {
+    if (g_ps_input_locked) {
+        /* Liste açıkken alan yalnız çizilir, tıklama yutulmaz. */
+        DrawRectangleRounded(r, 0.12f, 4, COLOR_SURFACE2);
+        DrawRectangleRoundedLinesEx(r, 0.12f, 4, 1.0f,
+                                    ui_alpha(COLOR_BORDER, 140));
+        DrawTextC(buf, (int)(r.x + 6), (int)(r.y + (r.height - 8) / 2), 8,
+                  COLOR_TEXT_SEC);
+        return 0;
+    }
     int edit = (g_ps_edit_field == id);
     if (GuiTextBox(r, buf, sz, edit)) {
         g_ps_edit_field = edit ? 0 : id;
@@ -172,10 +190,13 @@ static int ps_textbox(int id, Rectangle r, char *buf, int sz) {
     return 0;
 }
 
-/* Yukarı açılan özel açılır liste */
+/*
+ * Açılır liste: kapalı kutu burada çizilir. Liste, TÜM paneller çizildikten
+ * sonra ps_combo_overlay() ile en üstte ve tamamen opak olarak çizilir;
+ * böylece alttaki seçeneklerle karışmaz ve onların tıklamalarını yutmaz.
+ */
 static int ps_combo(Rectangle r, const char *const *items, int n, int *sel) {
-    int changed = 0;
-    int hov = CheckCollisionPointRec(GetMousePosition(), r);
+    int hov = !g_ps_combo_open && CheckCollisionPointRec(GetMousePosition(), r);
 
     DrawRectangleRounded(r, 0.15f, 4,
                          hov || g_ps_combo_open ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
@@ -187,42 +208,60 @@ static int ps_combo(Rectangle r, const char *const *items, int n, int *sel) {
     DrawTextC("\xE2\x96\xBC", (int)(r.x + r.width - 14),
               (int)(r.y + (r.height - 9) / 2), 8, COLOR_TEXT_DIM);
 
-    if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-        g_ps_combo_open = g_ps_combo_open ? 0 : 1;
-
-    if (g_ps_combo_open) {
-        float row = 19;
-        float lh = row * n + 6;
-        float ly = r.y - lh - 3;
-        if (ly < 90) ly = r.y + r.height + 3;   /* yer yoksa aşağı aç */
-
-        DrawRectangleRounded((Rectangle){r.x, ly, r.width, lh}, 0.04f, 6,
-                             (Color){20, 20, 22, 250});
-        DrawRectangleRoundedLinesEx((Rectangle){r.x, ly, r.width, lh}, 0.04f, 6,
-                                    1.0f, ui_alpha(COLOR_ACCENT, 120));
-
-        Rectangle area = {r.x, ly, r.width, lh};
-        int inside = CheckCollisionPointRec(GetMousePosition(), area);
-
-        for (int i = 0; i < n; i++) {
-            Rectangle ir = {r.x + 3, ly + 3 + i * row, r.width - 6, row};
-            int ih = CheckCollisionPointRec(GetMousePosition(), ir);
-            if (i == *sel || ih)
-                DrawRectangleRounded(ir, 0.25f, 4,
-                                     i == *sel ? ui_alpha(COLOR_ACCENT, 45)
-                                               : (Color){255, 255, 255, 10});
-            DrawTextC(items[i], (int)(ir.x + 8), (int)(ir.y + 4), 8,
-                      i == *sel ? COLOR_TEXT : COLOR_TEXT_SEC);
-            if (ih && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-                *sel = i;
-                g_ps_combo_open = 0;
-                changed = 1;
-            }
-        }
-        if (!inside && !hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-            g_ps_combo_open = 0;
+    if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        g_ps_combo_open = 1;
+        g_ps_combo_rect = r;
+        g_ps_combo_items = items;
+        g_ps_combo_n = n;
+        g_ps_combo_sel = sel;
     }
-    return changed;
+    return 0;
+}
+
+/* Tüm panellerden sonra: opak liste + tek noktadan girdi yönetimi. */
+static void ps_combo_overlay(void) {
+    if (!g_ps_combo_open || !g_ps_combo_items || !g_ps_combo_sel) return;
+
+    Rectangle r = g_ps_combo_rect;
+    int n = g_ps_combo_n;
+    float row = 17.0f;
+    float lh = row * n + 6.0f;
+    float ly = r.y - lh - 3.0f;
+    if (ly < 80.0f) ly = r.y + r.height + 3.0f;   /* yer yoksa aşağı aç */
+
+    Rectangle area = {r.x, ly, r.width, lh};
+    Vector2 m = GetMousePosition();
+    int pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    int handled = 0;
+
+    /* gölge + tamamen opak gövde (alpha 255): alttaki widget'lar görünmez */
+    DrawRectangleRounded((Rectangle){area.x + 2, area.y + 4,
+                                     area.width, area.height},
+                         0.06f, 6, (Color){0, 0, 0, 110});
+    DrawRectangleRounded(area, 0.06f, 6, (Color){24, 24, 27, 255});
+    DrawRectangleRoundedLinesEx(area, 0.06f, 6, 1.0f,
+                                ui_alpha(COLOR_ACCENT, 190));
+
+    for (int i = 0; i < n; i++) {
+        Rectangle ir = {r.x + 3, ly + 3 + i * row, r.width - 6, row};
+        int ih = CheckCollisionPointRec(m, ir);
+        if (i == *g_ps_combo_sel || ih)
+            DrawRectangleRounded(ir, 0.25f, 4,
+                                 i == *g_ps_combo_sel ? ui_alpha(COLOR_ACCENT, 55)
+                                                      : (Color){255, 255, 255, 14});
+        DrawTextC(g_ps_combo_items[i], (int)(ir.x + 8), (int)(ir.y + 4), 8,
+                  i == *g_ps_combo_sel ? COLOR_TEXT : COLOR_TEXT_SEC);
+        if (ih && pressed) {
+            *g_ps_combo_sel = i;
+            g_ps_combo_changed = 1;
+            g_ps_combo_open = 0;
+            handled = 1;
+        }
+    }
+
+    /* Listeye değil de kutuya/dışarıya tıklama yalnızca listeyi kapatır; */
+    /* alttaki kontrol bu karede tetiklenmez.                                */
+    if (!handled && pressed) g_ps_combo_open = 0;
 }
 
 /* ================= PortSpec çözümü ================= */
@@ -245,10 +284,7 @@ static void ps_resolve_spec(void) {
             snprintf(err, sizeof(err), "Geçersiz aralık (1-%d)", maxp);
         } else {
             portscan_spec_range(&g_ps_spec, a, b);
-            if (g_ps_spec.end_port - g_ps_spec.start_port + 1 > PS_MAX_PORTS)
-                snprintf(err, sizeof(err), "En fazla %d port", PS_MAX_PORTS);
-            else
-                g_ps_spec_valid = 1;
+            g_ps_spec_valid = 1;   /* backend 1-65535 aralığını destekler */
         }
     } else {
         /* Metin ve tip değişmedikçe yeniden ayrıştırma (her karede 64KB
@@ -354,6 +390,7 @@ static void ps_start(void) {
     cfg.fragment_ip     = g_ps_frag || (g_ps_type_sel == 2);
     cfg.spoof_mac_enabled = g_ps_mac_spoof;
     cfg.adaptive_timeout  = g_ps_adaptive;
+    cfg.service_detect    = g_ps_version;
     if (g_ps_adv_open) {
         cfg.min_rate        = atoi(g_ps_min_rate);
         cfg.max_rate        = atoi(g_ps_max_rate);
@@ -407,6 +444,8 @@ static void ps_sync_results(void) {
     if (strcmp(ip, g_ps_view_ip) != 0) {
         portscan_free_results(&g_ps_view);
         g_ps_view_gen = 0;
+        g_ps_sel_port = 0;
+        g_ps_port_scroll = 0;
         strncpy(g_ps_view_ip, ip, MAX_IP_LEN - 1);
         g_ps_view_ip[MAX_IP_LEN - 1] = '\0';
     }
@@ -455,7 +494,8 @@ static void ps_draw_left(int x, int y, int w, int h) {
     if (max_sc < 0) max_sc = 0;
     if (g_ps_dev_scroll > max_sc) g_ps_dev_scroll = max_sc;
 
-    if (CheckCollisionPointRec(GetMousePosition(), lb) && max_sc > 0) {
+    if (!g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), lb) &&
+        max_sc > 0) {
         g_ps_dev_scroll -= GetMouseWheelMove() * 24;
         if (g_ps_dev_scroll < 0) g_ps_dev_scroll = 0;
         if (g_ps_dev_scroll > max_sc) g_ps_dev_scroll = max_sc;
@@ -471,7 +511,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
         const char *ip = g_scan.devices[i].ip;
         int ry = cy + 2 + (int)(i * PS_UI_ROW_H - g_ps_dev_scroll);
         Rectangle row = {(float)(cx + 2), (float)ry, (float)(cw - 12), PS_UI_ROW_H - 2};
-        int hov = CheckCollisionPointRec(GetMousePosition(), row);
+        int hov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), row);
         int sel = ps_selected(ip);
 
         if (hov) DrawRectangleRounded(row, 0.2f, 4, (Color){255, 255, 255, 8});
@@ -548,15 +588,12 @@ static void ps_draw_left(int x, int y, int w, int h) {
         "TCP XMAS", "TCP ACK", "TCP Window", "TCP Maimon", "UDP",
         "IP Protokol (nmap -sO)"
     };
-    static const int type_vals[] = {
-        PS_SCAN_CONNECT, PS_SCAN_SYN, PS_SCAN_SYN, PS_SCAN_FIN, PS_SCAN_NULL,
-        PS_SCAN_XMAS, PS_SCAN_ACK, PS_SCAN_WINDOW, PS_SCAN_MAIMON,
-        PS_SCAN_UDP, PS_SCAN_IP_PROTO
-    };
     Rectangle tr = {(float)cx, (float)cy, (float)cw, 22};
-    if (ps_combo(tr, types, 11, &g_ps_type_sel)) {
-        if (type_vals[g_ps_type_sel] == PS_SCAN_SYN && g_ps_type_sel == 2)
-            g_ps_frag = 1;
+    ps_combo(tr, types, 11, &g_ps_type_sel);
+    if (g_ps_combo_changed) {
+        /* Seçim overlay'de yapıldı; SYN+Frag girdisi fragment bayrağını açar. */
+        g_ps_combo_changed = 0;
+        if (g_ps_type_sel == 2) g_ps_frag = 1;
         ps_resolve_spec();
     }
     cy += 24;
@@ -715,7 +752,11 @@ static void ps_draw_left(int x, int y, int w, int h) {
         g_ps_adaptive = ps_switch((Rectangle){(float)(cx + cw - 30),
                                               (float)(fy + 2), 30, 14},
                                   g_ps_adaptive, "Adaptif RTT timeout");
-        cy += 4 * 22 + 2;
+        fy += 18;
+        g_ps_version = ps_switch((Rectangle){(float)(cx + cw - 30),
+                                             (float)(fy + 2), 30, 14},
+                                 g_ps_version, "Sürüm tespiti (nmap -sV)");
+        cy += 5 * 22 + 2;
     }
 
     /* --- Alt: mod + başlat/durdur --- */
@@ -735,7 +776,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     run = portscan_is_running();
     Rectangle startb = {(float)cx, (float)by, (cw - 70) / 1.0f, 26};
     Rectangle stopb = {(float)(cx + cw - 66), (float)by, 66, 26};
-    int sh = CheckCollisionPointRec(GetMousePosition(), startb);
+    int sh = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), startb);
     DrawRectangleRounded(startb, 0.28f, 6,
                          run ? (Color){255, 255, 255, 10}
                              : ui_alpha(COLOR_ACCENT, sh ? 90 : 60));
@@ -747,7 +788,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
               (int)(startb.y + 8), 9, run ? COLOR_TEXT_DIM : COLOR_TEXT);
     if (!run && sh && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ps_start();
 
-    int sthov = CheckCollisionPointRec(GetMousePosition(), stopb);
+    int sthov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), stopb);
     DrawRectangleRounded(stopb, 0.28f, 6,
                          run ? ui_alpha(COLOR_RED, sthov ? 90 : 55)
                              : (Color){255, 255, 255, 8});
@@ -806,7 +847,8 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
     if (g_ps_sum_scroll > max_sc) g_ps_sum_scroll = max_sc;
 
     Rectangle area = {(float)x, (float)top, (float)w, (float)rows};
-    if (CheckCollisionPointRec(GetMousePosition(), area) && max_sc > 0) {
+    if (!g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), area) &&
+        max_sc > 0) {
         g_ps_sum_scroll -= GetMouseWheelMove() * 30;
         if (g_ps_sum_scroll < 0) g_ps_sum_scroll = 0;
         if (g_ps_sum_scroll > max_sc) g_ps_sum_scroll = max_sc;
@@ -831,11 +873,13 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
 
         DrawTextC(g_ps_sums[i].target_ip, (int)row.x + 8, (int)row.y + 5, 9,
                   COLOR_TEXT);
-        const char *st = g_ps_sums[i].is_scanning
-                             ? "taranıyor"
-                             : (g_ps_sums[i].cancelled ? "iptal"
-                                                       : "tamamlandı");
-        Color stc = g_ps_sums[i].is_scanning
+        const char *st = g_ps_sums[i].versioning
+                             ? "sürüm tespiti"
+                             : (g_ps_sums[i].is_scanning
+                                    ? "taranıyor"
+                                    : (g_ps_sums[i].cancelled ? "iptal"
+                                                              : "tamamlandı"));
+        Color stc = (g_ps_sums[i].versioning || g_ps_sums[i].is_scanning)
                         ? COLOR_ACCENT2
                         : (g_ps_sums[i].cancelled ? COLOR_RED : COLOR_GREEN);
         draw_led((float)(row.x + 10), (float)(row.y + 22), 2.5f, stc,
@@ -877,8 +921,10 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
                                  g_ps_sums[i].is_scanning ? COLOR_ACCENT2
                                                           : COLOR_GREEN);
 
-        if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (hov && !g_ps_input_locked &&
+            IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             g_ps_sel_target = i;
+            g_ps_sel_port = 0;
             g_ps_port_scroll = 0;
         }
     }
@@ -936,23 +982,31 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
     DrawRectangle(x + 6, y + 40, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
 
-    /* başlıklar */
+    /* başlıklar: sürüm ayrı ve vurgulu bir sütun */
     int hy = y + 46;
     int prot = (s->scan_type == PS_SCAN_IP_PROTO);
     DrawTextC(prot ? "PROTO" : "PORT", x + 12, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("SERVİS", x + 54, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("DURUM", x + 132, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("YÖNTEM", x + 212, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("RTT", x + 284, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("TTL", x + 322, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("BANNER / BULGU", x + 352, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("SERVİS", x + 52, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("VERSİYON", x + 116, hy, 7, COLOR_ACCENT2);
+    DrawTextC("DURUM", x + 300, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("YÖNTEM", x + 372, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("RTT", x + 450, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("TTL", x + 488, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("BULGU / BANNER", x + 520, hy, 7, COLOR_TEXT_DIM);
     DrawRectangle(x + 6, hy + 12, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
     int top = hy + 16;
-    int rows_h = h - (top - y) - 8;
+    int card_h = 58;
+    int rows_h = h - (top - y) - card_h - 8;
+    if (rows_h < PS_UI_ROW_H) rows_h = PS_UI_ROW_H;
+
+    if (g_ps_sel_port >= g_ps_view.ports_count) g_ps_sel_port = 0;
 
     if (g_ps_view.ports_count == 0) {
-        if (s->is_scanning)
+        if (s->versioning)
+            DrawTextC("Sürüm tespiti yapılıyor...", x + 12, top + 4, 8,
+                      COLOR_ACCENT2);
+        else if (s->is_scanning)
             DrawTextC("Taranıyor...", x + 12, top + 4, 8, COLOR_TEXT_DIM);
         else
             DrawTextC("İlgi çekici port bulunamadı (açık / open|filtered / unfiltered)",
@@ -966,7 +1020,8 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     if (g_ps_port_scroll > max_sc) g_ps_port_scroll = max_sc;
 
     Rectangle area = {(float)x, (float)top, (float)w, (float)rows_h};
-    if (CheckCollisionPointRec(GetMousePosition(), area) && max_sc > 0) {
+    if (!g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), area) &&
+        max_sc > 0) {
         g_ps_port_scroll -= GetMouseWheelMove() * 30;
         if (g_ps_port_scroll < 0) g_ps_port_scroll = 0;
         if (g_ps_port_scroll > max_sc) g_ps_port_scroll = max_sc;
@@ -978,61 +1033,138 @@ static void ps_draw_detail(int x, int y, int w, int h) {
         int ry = top + (int)(i * PS_UI_ROW_H - g_ps_port_scroll);
         if (ry > top + rows_h || ry + PS_UI_ROW_H < top) continue;
 
+        int row_hov = !g_ps_input_locked &&
+                      CheckCollisionPointRec(GetMousePosition(),
+                                             (Rectangle){(float)(x + 4), (float)ry,
+                                                         (float)(w - 10), PS_UI_ROW_H});
         if (i & 1)
             DrawRectangle(x + 4, ry, w - 10, PS_UI_ROW_H,
                           (Color){255, 255, 255, 4});
+        if (i == g_ps_sel_port)
+            DrawRectangle(x + 4, ry, w - 10, PS_UI_ROW_H,
+                          ui_alpha(COLOR_ACCENT, 26));
+        else if (row_hov)
+            DrawRectangle(x + 4, ry, w - 10, PS_UI_ROW_H,
+                          (Color){255, 255, 255, 8});
+        if (row_hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+            g_ps_sel_port = i;
 
         char num[16];
         snprintf(num, sizeof(num), "%d", p->port);
         DrawTextC(num, x + 12, ry + 5, 8, COLOR_TEXT);
 
-        DrawTextC(p->service, x + 54, ry + 5, 8, COLOR_TEXT_SEC);
+        DrawTextC(p->service, x + 52, ry + 5, 8, COLOR_TEXT_SEC);
+
+        /* VERSİYON: ürün + sürüm, güven oranına göre renkli */
+        char ver[128];
+        if (p->product[0] && p->version[0])
+            snprintf(ver, sizeof(ver), "%s %s", p->product, p->version);
+        else if (p->product[0])
+            snprintf(ver, sizeof(ver), "%s", p->product);
+        else if (p->version[0])
+            snprintf(ver, sizeof(ver), "%s", p->version);
+        else
+            snprintf(ver, sizeof(ver), "-");
+        Color vc = COLOR_TEXT_DIM;
+        if (p->version_confidence >= 90)      vc = COLOR_GREEN;
+        else if (p->version_confidence >= 70) vc = COLOR_TEXT_SEC;
+        else if (p->version_confidence > 0)   vc = COLOR_AMBER;
+        if (p->is_ssl)
+            DrawCircle(x + 110, ry + 9, 3, COLOR_CYAN);   /* TLS işareti */
+        DrawTextC(ver, x + 116, ry + 5, 7, vc);
 
         Color sc = ps_status_color(p->status);
-        DrawTextC(portscan_status_name(p->status), x + 132, ry + 5, 8, sc);
+        DrawTextC(portscan_status_name(p->status), x + 300, ry + 5, 7, sc);
 
         const char *mth = portscan_method_name(p->actual_method);
         Color mc = (p->actual_method == PS_METHOD_CONNECT &&
                     (s->degraded_mask & PS_DEGRADE_CONNECT))
                        ? COLOR_RED
                        : COLOR_TEXT_DIM;
-        DrawTextC(mth, x + 212, ry + 5, 7, mc);
+        DrawTextC(mth, x + 372, ry + 5, 7, mc);
 
         char rtt[24];
         if (p->rtt_ms > 0.0) snprintf(rtt, sizeof(rtt), "%.1f", p->rtt_ms);
         else                 snprintf(rtt, sizeof(rtt), "-");
-        DrawTextC(rtt, x + 284, ry + 5, 7, COLOR_TEXT_SEC);
+        DrawTextC(rtt, x + 450, ry + 5, 7, COLOR_TEXT_SEC);
 
         char ttl[12];
         if (p->ttl > 0) snprintf(ttl, sizeof(ttl), "%d", p->ttl);
         else            snprintf(ttl, sizeof(ttl), "-");
-        DrawTextC(ttl, x + 322, ry + 5, 7, COLOR_TEXT_SEC);
+        DrawTextC(ttl, x + 488, ry + 5, 7, COLOR_TEXT_SEC);
 
-        /* banner ya da ilk CVE */
+        /* bullet: CVE varsa o, yoksa info/banner */
         if (p->vuln_count > 0) {
-            char vb[300];
-            snprintf(vb, sizeof(vb), "%s  %s", p->vulns[0].cve_id,
+            char vb[220];
+            snprintf(vb, sizeof(vb), "%s %.60s", p->vulns[0].cve_id,
                      p->vulns[0].description);
-            DrawTextC(vb, x + 352, ry + 5, 7, cve_severity_color(p->vulns[0].severity));
-        } else if (p->banner[0]) {
-            char vb[96];
-            snprintf(vb, sizeof(vb), "%.70s", p->banner);
-            DrawTextC(vb, x + 352, ry + 5, 7, COLOR_TEXT_SEC);
-        } else if (p->product[0]) {
-            char vb[96];
-            snprintf(vb, sizeof(vb), "%s %s", p->product, p->version);
-            DrawTextC(vb, x + 352, ry + 5, 7, COLOR_TEXT_SEC);
+            DrawTextC(vb, x + 520, ry + 5, 7,
+                      cve_severity_color(p->vulns[0].severity));
         } else {
-            DrawTextC("-", x + 352, ry + 5, 7, COLOR_TEXT_DIM);
+            const char *txt = p->info[0] ? p->info : p->banner;
+            char vb[200];
+            snprintf(vb, sizeof(vb), "%.80s", txt[0] ? txt : "-");
+            DrawTextC(vb, x + 520, ry + 5, 7,
+                      txt[0] ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
         }
-
-        if (p->is_ssl)
-            DrawCircle(x + 46, ry + 9, 3, COLOR_CYAN);   /* TLS işareti */
     }
     EndScissorMode();
     if (max_sc > 0)
         draw_custom_scrollbar((float)(x + w - 6), (float)top, 5, (float)rows_h,
                               content, &g_ps_port_scroll);
+
+    /* --- Seçili port kartı: tam sürüm, TLS bilgisi, banner, CVE --- */
+    PortResult *selp = &g_ps_view.ports[g_ps_sel_port];
+    Rectangle card = {(float)(x + 8), (float)(y + h - card_h + 3),
+                      (float)(w - 16), (float)(card_h - 9)};
+    DrawRectangleRounded(card, 0.08f, 6, (Color){255, 255, 255, 5});
+    DrawRectangleRoundedLinesEx(card, 0.08f, 6, 1.0f,
+                                ui_alpha(COLOR_ACCENT, 90));
+
+    char l1[192];
+    snprintf(l1, sizeof(l1), "%d/%s  ·  %.20s  ·  %.20s", selp->port,
+             prot ? "proto" : "tcp", selp->service,
+             portscan_status_name(selp->status));
+    DrawTextC(l1, (int)card.x + 8, (int)card.y + 5, 8, COLOR_TEXT);
+
+    int cbx = (int)card.x + 8 + ui_text_w(l1, 8) + 10;
+    if (selp->is_ssl)        ps_badge(&cbx, (int)card.y + 3, "TLS", COLOR_CYAN);
+    if (selp->is_auth_required) ps_badge(&cbx, (int)card.y + 3, "AUTH", COLOR_AMBER);
+    if (selp->version_confidence > 0) {
+        char vb[32];
+        snprintf(vb, sizeof(vb), "güven %%%d", selp->version_confidence);
+        ps_badge(&cbx, (int)card.y + 3, vb,
+                 selp->version_confidence >= 90 ? COLOR_GREEN : COLOR_AMBER);
+    }
+
+    char l2[320];
+    l2[0] = '\0';
+    if (selp->product[0] || selp->version[0]) {
+        snprintf(l2, sizeof(l2), "%.55s %.30s", selp->product, selp->version);
+        if (selp->info[0]) {
+            size_t u = strlen(l2);
+            snprintf(l2 + u, sizeof(l2) - u, "   ·   %.100s", selp->info);
+        }
+    } else if (selp->info[0]) {
+        snprintf(l2, sizeof(l2), "%.190s", selp->info);
+    } else {
+        snprintf(l2, sizeof(l2), "sürüm bilgisi alınamadı");
+    }
+    DrawTextC(l2, (int)card.x + 8, (int)card.y + 19, 7,
+              (selp->product[0] || selp->version[0]) ? COLOR_TEXT_SEC
+                                                     : COLOR_TEXT_DIM);
+
+    char l3[340];
+    if (selp->vuln_count > 0) {
+        snprintf(l3, sizeof(l3), "%s (%s)  %.150s", selp->vulns[0].cve_id,
+                 selp->vulns[0].severity, selp->vulns[0].description);
+        DrawTextC(l3, (int)card.x + 8, (int)card.y + 32, 7,
+                  cve_severity_color(selp->vulns[0].severity));
+    } else {
+        const char *bn = selp->banner[0] ? selp->banner : "-";
+        snprintf(l3, sizeof(l3), "%.160s", bn);
+        DrawTextC(l3, (int)card.x + 8, (int)card.y + 32, 7, COLOR_TEXT_DIM);
+    }
 }
 
 /* ================= Ana giriş ================= */
@@ -1050,12 +1182,18 @@ void draw_panel_ports(int W, int H) {
 
     DrawRectangle(0, y - 8, W, 1, ui_alpha(COLOR_BORDER, 60));
 
+    /* Açılır liste açıkken alttaki tüm kontroller etkileşimsiz kalır. */
+    g_ps_input_locked = g_ps_combo_open;
+
     ps_sync_results();
     ps_draw_left(12, y, left_w, h);
     ps_draw_target_list(12 + left_w + gap, y, W - left_w - gap - 24, 178);
 
     int dy = y + 178 + gap;
     ps_draw_detail(12 + left_w + gap, dy, W - left_w - gap - 24, h - 178 - gap);
+
+    /* En üst katman: opak açılır liste. */
+    ps_combo_overlay();
 
     /* Durum mesajı (6 sn) */
     if (g_ps_msg[0] && GetTime() - g_ps_msg_ts < 6.0) {

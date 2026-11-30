@@ -41,6 +41,7 @@ set(SOURCES
 
     # portscan
     src/portscan/port_scanner.c
+    src/portscan/service_probe.c
 
     # sentinel
     src/sentinel/sentinel_net.c

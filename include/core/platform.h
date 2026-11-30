@@ -55,6 +55,7 @@ int  platform_get_hostname(const char *ip, char *hostname, int len);
 /* Thread */
 int  platform_thread_create(platform_thread_t *thread, void *(*func)(void*), void *arg);
 void platform_thread_detach(platform_thread_t thread);
+int  platform_thread_join(platform_thread_t thread);   /* 0 = birlesti */
 
 /* Mutex */
 int  platform_mutex_init(platform_mutex_t *mutex);

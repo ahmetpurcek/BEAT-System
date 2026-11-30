@@ -10,6 +10,19 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Kaynak dosyalar
+set(SENTINEL_SOURCES
+    src/sentinel/sentinel_net.c
+    src/sentinel/sentinel_discovery.c
+    src/sentinel/sentinel_vuln.c
+    src/sentinel/sentinel_access.c
+    src/sentinel/sentinel_video.c
+    src/sentinel/sentinel_core.c
+    src/sentinel/sentinel_proto.c
+    src/sentinel/sentinel_exploit.c
+    src/sentinel/sentinel_fuzz.c
+    src/sentinel/sentinel_fw.c
+)
+
 set(SOURCES
     # kok
     src/main.c
@@ -44,16 +57,7 @@ set(SOURCES
     src/portscan/service_probe.c
 
     # sentinel
-    src/sentinel/sentinel_net.c
-    src/sentinel/sentinel_discovery.c
-    src/sentinel/sentinel_vuln.c
-    src/sentinel/sentinel_access.c
-    src/sentinel/sentinel_video.c
-    src/sentinel/sentinel_core.c
-    src/sentinel/sentinel_proto.c
-    src/sentinel/sentinel_exploit.c
-    src/sentinel/sentinel_fuzz.c
-    src/sentinel/sentinel_fw.c
+    ${SENTINEL_SOURCES}
 )
 
 # Hedef
@@ -163,6 +167,35 @@ if(IP_BIN)
     message(STATUS "ip bulundu: ${IP_BIN} (ip route / ip neigh)")
 else()
     message(STATUS "ip yok: varsayilan rota ve komsu tablosu cozumlenemeyebilir (iproute2)")
+endif()
+
+# --- Opsiyonel: SENTINEL birim testleri ---
+# Varsayilan KAPALI; -DBEAT_BUILD_SENTINEL_TESTS=ON ile derlenir.
+option(BEAT_BUILD_SENTINEL_TESTS "SENTINEL birim test hedefini derle" OFF)
+if(BEAT_BUILD_SENTINEL_TESTS)
+    add_executable(sentinel_tests
+        src/sentinel/sentinel_test.c
+        ${SENTINEL_SOURCES}
+        src/core/platform.c
+        src/core/utils.c)
+    target_include_directories(sentinel_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/core
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/network
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/portscan
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/sentinel
+        ${CMAKE_CURRENT_SOURCE_DIR}/lib
+    )
+    target_compile_definitions(sentinel_tests PRIVATE _GNU_SOURCE HAVE_OPENSSL)
+    target_compile_options(sentinel_tests PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    target_link_libraries(sentinel_tests PRIVATE
+        PkgConfig::RAYLIB PkgConfig::GLFW3 PkgConfig::PCAP
+        OpenSSL::SSL OpenSSL::Crypto ${CRYPT_LIB} Threads::Threads OpenGL::GL m dl)
+    if(X11_FOUND)
+        target_link_libraries(sentinel_tests PRIVATE ${X11_LIBRARIES})
+    endif()
+    message(STATUS "SENTINEL birim test hedefi acik: sentinel_tests")
 endif()
 
 message(STATUS "Platform: ${CMAKE_SYSTEM_NAME}")

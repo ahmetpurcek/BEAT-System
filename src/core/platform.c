@@ -223,6 +223,10 @@ void platform_thread_detach(platform_thread_t thread) {
     pthread_detach(thread);
 }
 
+int platform_thread_join(platform_thread_t thread) {
+    return pthread_join(thread, NULL);
+}
+
 /* ========== Mutex ========== */
 int platform_mutex_init(platform_mutex_t *mutex) {
     return pthread_mutex_init(mutex, NULL);

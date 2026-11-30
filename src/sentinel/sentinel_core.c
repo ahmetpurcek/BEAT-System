@@ -68,6 +68,10 @@ static int  g_log_n = 0;      /* toplam yazilan (ring index hesabi icin) */
 static SnStatus g_st;
 static volatile int g_stop_req = 0;
 static volatile int g_run_thread = 0;
+/* Orkestrator thread'i artik detach edilmiyor: kapanista join edilir
+ * (mutex, thread hala calisirken destroy edilmesin). */
+static platform_thread_t g_run_th;
+static int g_run_th_valid = 0;
 
 /* ==================== Kucuk yardimcilar ==================== */
 
@@ -440,9 +444,24 @@ int sn_init(const char *cfg_path) {
     return 0;
 }
 
+/* Biten thread'in kaynagini topla (joinable kalir, zombie olmasin). */
+static void run_thread_reap(void) {
+    if (g_run_th_valid && !g_run_thread) {
+        platform_thread_join(g_run_th);
+        g_run_th_valid = 0;
+    }
+}
+
 void sn_shutdown(void) {
     sn_stop_run();
-    for (int i = 0; i < 40 && g_run_thread; i++) sn_sleep_ms(50);
+    /* Orkestrator faz aralarinda ve hedef dongusunde g_stop_req'yi kontrol
+     * eder; en fazla 10 sn bekle, sonra gercekten join et. */
+    for (int i = 0; i < 200 && g_run_thread; i++) sn_sleep_ms(50);
+    if (g_run_thread) {
+        sn_logf("kapatma: orkestrator thread hala aktif - mutex korunuyor, join atlandi");
+        return; /* use-after-free'yi onlemek icin destroy etme */
+    }
+    run_thread_reap();
     if (g_lock_ready) { platform_mutex_destroy(&g_lock); g_lock_ready = 0; }
 }
 
@@ -648,7 +667,9 @@ int sn_surface_scan(void) {
         sn_logf("faz1: camera_discovery sonucu bos - agda kamera yok "
                 "(mevcut recon korunuyor, hedef elle eklenebilir)");
 
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
     g_st.target_count = n;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
     return n;
 }
 
@@ -844,9 +865,11 @@ static void *orchestrator_main(void *arg) {
     };
     const int plan_n = (int)(sizeof(plan) / sizeof(plan[0]));
 
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
     g_st.started = time(NULL);
     g_st.run_active = 1;
     g_st.run_done = 0;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
 
     for (int pi = 0; pi < plan_n && !g_stop_req; pi++) {
         PhaseDef *pd = &plan[pi];
@@ -873,14 +896,18 @@ static void *orchestrator_main(void *arg) {
                 memset(&fw, 0, sizeof(fw));
                 sn_logf("faz3: yerel firmware imaji analiz ediliyor: %s", g_cfg.firmware_image);
                 if (sn_fw_analyze(g_cfg.firmware_image, &fw, 1) == 0) {
+                    if (g_lock_ready) platform_mutex_lock(&g_lock);
                     g_st.fw = fw;
                     g_st.fw_loaded = 1;
+                    if (g_lock_ready) platform_mutex_unlock(&g_lock);
                     set_phase(pd->phase, SPS_OK, "firmware analizi tamam");
                     rc = 1;
                 } else {
                     set_phase(pd->phase, SPS_FAILED, "firmware analizi basarisiz");
                 }
             } else if (g_st.fw_loaded) {
+                /* g_st.fw_loaded yalnizca UI thread'inde okunur; burada
+                 * yalnizca rapor icerigi hazir. */
                 set_phase(pd->phase, SPS_OK,
                           "firmware_image bos - kayitli son analiz kullaniliyor");
                 sn_logf("faz3: firmware_image tanimli degil, kayitli analiz korunuyor");
@@ -917,7 +944,9 @@ static void *orchestrator_main(void *arg) {
                     if (pd->run_target(&snap[i]) == 0) ok++;
                     else fail++;
                 }
+                if (g_lock_ready) platform_mutex_lock(&g_lock);
                 g_st.progress = (int)((100.0 * (i + 1)) / (double)n);
+                if (g_lock_ready) platform_mutex_unlock(&g_lock);
                 sn_sleep_ms((4 - g_cfg.aggressiveness) * 150);
             }
             set_phase(pd->phase, fail && !ok ? SPS_FAILED : SPS_OK,
@@ -952,22 +981,24 @@ static void *orchestrator_main(void *arg) {
 }
 
 int sn_start_run(void) {
+    run_thread_reap(); /* onceki kosunun thread kaynagini topla */
     if (g_run_thread) {
         sn_logf("calisma zaten aktif");
         return -1;
     }
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
     g_stop_req = 0;
     g_run_thread = 1;
     g_st.run_done = 0;
     for (int i = 0; i < SN_PH_COUNT; i++) g_st.pstate[i] = SPS_PENDING;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
 
-    platform_thread_t th;
-    if (platform_thread_create(&th, orchestrator_main, NULL) != 0) {
+    if (platform_thread_create(&g_run_th, orchestrator_main, NULL) != 0) {
         g_run_thread = 0;
         sn_logf("orkestrator thread baslatilamadi");
         return -1;
     }
-    platform_thread_detach(th);
+    g_run_th_valid = 1; /* joinable: sn_shutdown / sonraki kosu join eder */
     sn_logf("calisma baslatildi");
     return 0;
 }

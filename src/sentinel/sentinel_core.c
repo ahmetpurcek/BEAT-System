@@ -42,7 +42,6 @@ typedef struct {
     int  pivot_enabled;
     int  timeout_ms;
     char firmware_image[SN_PATH_LEN];
-    char firmware_url[SN_URL_LEN];
     char wordlist[SN_PATH_LEN];
     char window[32];              /* "22:00-06:00" veya bos */
 
@@ -126,7 +125,7 @@ const char *sn_phase_name(SnPhase p) {
     case SN_PH_CLOUD:       return "6 - Cloud / P2P Zinciri";
     case SN_PH_PIVOT:       return "7 - Pivot / Pasif Istismar";
     case SN_PH_EXPLOIT:     return "8 - Exploit Engine";
-    case SN_PH_REPORT:      return "10 - Raporlama";
+    case SN_PH_REPORT:      return "9 - Raporlama";
     case SN_PH_DONE:        return "tamamlandi";
     default:                return "bekliyor";
     }
@@ -287,7 +286,6 @@ static void cfg_set(const char *key, const char *val) {
     else if (!strcmp(key, "pivot"))          g_cfg.pivot_enabled = (!strcasecmp(p, "true") || !strcmp(p, "1"));
     else if (!strcmp(key, "timeout_ms"))     g_cfg.timeout_ms = atoi(p);
     else if (!strcmp(key, "firmware_image")) snprintf(g_cfg.firmware_image, sizeof(g_cfg.firmware_image), "%s", p);
-    else if (!strcmp(key, "firmware_url"))   snprintf(g_cfg.firmware_url, sizeof(g_cfg.firmware_url), "%s", p);
     else if (!strcmp(key, "wordlist"))       snprintf(g_cfg.wordlist, sizeof(g_cfg.wordlist), "%s", p);
     else if (!strcmp(key, "window"))         snprintf(g_cfg.window, sizeof(g_cfg.window), "%s", p);
 }

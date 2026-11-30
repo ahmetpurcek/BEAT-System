@@ -424,42 +424,6 @@ void gui_camera_init(void) {
   g_cam_last_sync = GetTime();
   g_cam_ready = 1;
   snprintf(g_cam_msg, sizeof(g_cam_msg), "Kamera modülü hazır.");
-  if (getenv("BEAT_CAM_DEMO")) {
-    struct {
-      const char *ip, *mac, *vendor, *model, *note, *info, *url, *user;
-      GcState st;
-      int rec, onvif, tried, total;
-    } d[] = {
-      {"192.168.1.64","aa:bb:cc:dd:ee:ff","Hikvision Digital Technology",
-       "DS-2CD2T45G0P-I","varsayılan parola bulundu",
-       "ONVIF: Hikvision; firmware 5.6.3",
-       "rtsp://192.168.1.64:554/Streaming/Channels/101","admin",GC_CREDS,1,1,42,120},
-      {"10.0.0.23","11:22:33:44:55:66","Dahua Technology","IPC-HDW2431T-AS",
-       "erişilemedi — kimlik doğrulama başarısız","SSDP kimlik: Dahua",
-       "","",GC_FAILED,0,0,0,0},
-      {"172.16.5.9","de:ad:be:ef:00:01","XiongMai","Ağ Kamerası",
-       "akış hata/kesildi","Parmak izi: web arayüzü",
-       "rtsp://172.16.5.9:554/live0.264","root",GC_STREAMING,1,1,27,64},
-    };
-    for (unsigned di = 0; di < sizeof(d)/sizeof(d[0]); di++) {
-      if (gc_add(d[di].ip) < 0) continue;
-      GcEntry *e = &g_cam[g_cam_n-1];
-      snprintf(e->mac,   sizeof(e->mac),   "%s", d[di].mac);
-      snprintf(e->vendor,sizeof(e->vendor),"%s", d[di].vendor);
-      snprintf(e->model, sizeof(e->model), "%s", d[di].model);
-      snprintf(e->note,  sizeof(e->note),  "%s", d[di].note);
-      snprintf(e->info,  sizeof(e->info),  "%s", d[di].info);
-      snprintf(e->found_url, sizeof(e->found_url), "%s", d[di].url);
-      snprintf(e->found_user,sizeof(e->found_user),"%s", d[di].user);
-      e->rtsp_port=554; e->http_port=80;
-      e->state=d[di].st; e->recording=d[di].rec;
-      e->onvif_used=d[di].onvif;
-      e->tried=d[di].tried; e->total=d[di].total;
-      e->vuln_mask=0x5;
-    }
-    if (g_cam_n > 0) snprintf(g_cam_sel, sizeof(g_cam_sel), "%s", g_cam[0].ip);
-    snprintf(g_cam_msg, sizeof(g_cam_msg), "Demo: kamera modülü.");
-  }
 }
 
 void gui_camera_cleanup(void) {

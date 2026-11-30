@@ -111,8 +111,8 @@ typedef enum {
     SN_PH_CLOUD,          /* 6  cloud / P2P zinciri */
     SN_PH_PIVOT,          /* 7  pivot / pasif istismar */
     SN_PH_EXPLOIT,        /* 8  exploit engine + karar motoru */
-    SN_PH_REPORT,         /* 10 pentest deliverable */
-    SN_PH_DONE,
+    SN_PH_REPORT,         /* 9  pentest deliverable (Markdown rapor) */
+    SN_PH_DONE,           /* 10 calisma bitti */
     SN_PH_COUNT
 } SnPhase;
 

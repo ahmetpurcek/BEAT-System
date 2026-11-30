@@ -51,12 +51,6 @@ static void add_proto_finding(const char *target, const char *cls, const char *t
     sn_finding_add(&f);
 }
 
-/* Basarili pattern loglanir; kalici imza deposu yok (SQLite kaldirildi). */
-static void signature_learn(const char *vendor, const char *sig, const char *sample) {
-    (void)vendor; (void)sample;
-    sn_logf("proto: imza ogrenildi (oturum): %s", sig ? sig : "?");
-}
-
 /* ==================== RTSP ==================== */
 
 static int rtsp_send(const char *ip, int port, const char *req, char *resp, int rlen) {
@@ -112,8 +106,7 @@ static void rtsp_tests(SnTarget *t) {
                     88, "confirmed",
                     "DESCRIBE kimlik dogrulama istemeden SDP dondurdu; video akisi "
                     "kimliksiz alinabilir.", "");
-                signature_learn(t->vendor, "rtsp_unauth_describe", "200 + m=video");
-            } else if (ds == 401) {
+                    } else if (ds == 401) {
                 char *wa = strstr(resp, "WWW-Authenticate:");
                 sn_logf("proto: %s RTSP DESCRIBE 401 (%s)", t->ip,
                         wa ? "auth var" : "auth basligi yok");
@@ -152,8 +145,7 @@ static void rtsp_tests(SnTarget *t) {
                     "rtsp_session_guess", "CWE-287",
                     "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     80, "validated", det, "");
-                signature_learn(t->vendor, "rtsp_session_accept", "PLAY 200 without SETUP");
-            }
+                    }
         }
         platform_sleep_ms(60);
     }
@@ -251,7 +243,6 @@ static void onvif_auth_placement(SnTarget *t, int port) {
             90, "confirmed",
             "Kimlik dogrulama olmadan cihaz uretici/model/firmware/seri bilgisi "
             "dondu. Bilgi sizintisi, sonraki vektorler icin hedefleme saglar.", "");
-        signature_learn(t->vendor, "onvif_unauth_deviceinfo", "200 without any token");
     } else if (s_body == 200 && s_header != 200) {
         add_proto_finding(t->ip, "protocol_logic",
             "ONVIF auth yalnizca body'deki token'i kabul ediyor (mantik zafiyeti)",
@@ -262,7 +253,6 @@ static void onvif_auth_placement(SnTarget *t, int port) {
             "kapsayici eleman altinda kabul edildi. Bu implementasyon auth "
             "kontrolunu yanlis yerde yapiyor; farkli servisler (GetUsers, "
             "GetSystemLog) ayni hatayi tasiyabilir.", "");
-        signature_learn(t->vendor, "onvif_body_only_auth", "body token accepted, header rejected");
     }
 }
 
@@ -332,7 +322,6 @@ static void http_logic_tests(SnTarget *t, int port) {
                     "HTTP yol normalizasyonu tutarsizligi", "http_path_normalization",
                     "CWE-22", "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     40, "candidate", det, "");
-                signature_learn(t->vendor, "http_path_norm", path);
                 j = 100; i = 100;   /* tek ornek yeter */
             }
             platform_sleep_ms(70);
@@ -465,7 +454,6 @@ static void dvrip_probe(SnTarget *t, int port) {
             "dvrip_preauth", "CWE-200",
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
             60, "candidate", det, "");
-        signature_learn(t->vendor, "dvrip_preauth", "global.login params returned");
     }
 }
 

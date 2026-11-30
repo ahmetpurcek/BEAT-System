@@ -39,6 +39,7 @@ typedef struct {
   char     found_user[64];
   char     found_pass[64];
   int      onvif_used;
+  int      unidentified;   /* dusuk guvenli, tanimlanamayan aday */
   int      tried, total;
   unsigned vuln_mask;
   char     note[CA_ERR_LEN];
@@ -216,6 +217,8 @@ static void gc_merge_discovery(void) {
     e->auth_required = c->rtsp_auth_required;
     if (c->rtsp_realm[0]) snprintf(e->realm, sizeof(e->realm), "%s", c->rtsp_realm);
     e->onvif_used = c->has_onvif;
+    e->unidentified = (c->confidence < 20 &&
+                       strcmp(c->manufacturer, "Bilinmiyor") == 0);
     if (e->state == GC_DISCOVERED && c->mac[0] && !e->note[0])
       snprintf(e->note, sizeof(e->note), "güven: %d%%", c->confidence);
     char base[CAM_URL_LEN];
@@ -499,14 +502,17 @@ void gui_camera_draw_list_panel(int rx, int ry, int rw, int rh) {
       int sel = (strcmp(e->ip, g_cam_sel) == 0);
       if (sel) DrawRectangleRounded(row,0.25f,4,COLOR_SELECTED);
       else if (hov) DrawRectangleRounded(row,0.25f,4,(Color){255,255,255,8});
-      Color sc = gc_state_color(e->state);
+      int dim = e->unidentified;
+      Color sc = dim ? COLOR_TEXT_DIM : gc_state_color(e->state);
       draw_led(row.x+8, fy+9, 3.5f, sc,
-               e->state==GC_TRYING||e->state==GC_STREAMING);
-      const char *st = gc_state_text(e->state);
+               !dim && (e->state==GC_TRYING||e->state==GC_STREAMING));
+      const char *st = dim ? "?" : gc_state_text(e->state);
       int st_w = gc_text_w(st,8);
       int xbtn_x = (int)(row.x+row.width)-14;
-      DrawTextC(e->ip, (int)row.x+18, (int)fy+4, 10, COLOR_TEXT);
-      const char *sub = e->vendor[0]?e->vendor:(e->mac[0]?e->mac:"");
+      DrawTextC(e->ip, (int)row.x+18, (int)fy+4, 10,
+                dim ? COLOR_TEXT_DIM : COLOR_TEXT);
+      const char *sub = dim ? "Olası cihaz, tanımlanamadı" :
+                              (e->vendor[0]?e->vendor:(e->mac[0]?e->mac:""));
       if (sub[0]) DrawTextC(sub, (int)row.x+18, (int)fy+15, 7, COLOR_TEXT_DIM);
       DrawTextC(st, xbtn_x-st_w-6, (int)fy+6, 8, sc);
       Rectangle xr = {row.x+row.width-14, fy+2, 12, 12};

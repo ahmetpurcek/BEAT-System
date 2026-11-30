@@ -37,6 +37,12 @@
 #include <openssl/x509v3.h>
 #endif
 
+/* Port taramasi icin connect basina bekleme. Eski deger 250 ms idi; yerel
+ * aglarda ARP/yanit gecikmesi nedeniyle 400 ms'ye cikarildi. Her basarisiz
+ * deneme bir kez tekrarlanir (SN_DISCOVERY_RETRY); worker'lar paralel. */
+#define SN_DISCOVERY_TIMEOUT_MS 400
+#define SN_DISCOVERY_RETRY      1
+
 /* ========== Global State ========== */
 static CameraScanResults  g_results;
 static platform_mutex_t   g_lock;
@@ -86,50 +92,99 @@ int sentinel_discovery_get_log(char lines[][256], int max_lines) {
 /* ========== MAC OUI Veritabanı (bilinen kamera üreticileri) ========== */
 typedef struct { const char *prefix; const char *vendor; } OuiEntry;
 
+/* Kaynak: IEEE MA-L/MA-M/MA-S kayit defteri (standards-oui.ieee.org,
+ * 2026-11-30). Yalnizca dogrulanmis bloklar alindi. 00:62:6E Foscam
+ * IEEE'de kayitli degil; sahadaki cihazlarda gozlenen tek blok olarak
+ * korundu. Vstarcam icin IEEE kaydi bulunamadi, uydurma prefix eklenmedi. */
 static const OuiEntry k_cam_oui[] = {
-    /* Hikvision / Ezviz / Amcrest-Hik */
-    {"44:19:B6", "Hikvision"}, {"4C:BD:8F", "Hikvision"}, {"BC:AD:28", "Hikvision"},
-    {"C0:56:E3", "Hikvision"}, {"28:57:BE", "Hikvision"}, {"54:C4:15", "Hikvision"},
-    {"8C:E7:48", "Hikvision"}, {"A4:14:37", "Hikvision"}, {"44:47:CC", "Hikvision"},
-    {"E0:CA:3C", "Hikvision"}, {"BC:9B:5E", "Hikvision"}, {"C4:2F:90", "Hikvision"},
-    /* Dahua / Amcrest / Lorex */
-    {"3C:EF:8C", "Dahua"}, {"90:02:A9", "Dahua"}, {"4C:11:BF", "Dahua"},
-    {"8C:E9:B4", "Dahua"}, {"6C:1C:71", "Dahua"}, {"9C:14:63", "Dahua"},
-    {"E0:50:8B", "Dahua"}, {"38:AF:29", "Dahua"},
+    /* Hikvision */
+    {"00:BC:99", "Hikvision"}, {"04:03:12", "Hikvision"}, {"04:EE:CD", "Hikvision"},
+    {"08:3B:C1", "Hikvision"}, {"08:54:11", "Hikvision"}, {"08:A1:89", "Hikvision"},
+    {"08:CC:81", "Hikvision"}, {"0C:75:D2", "Hikvision"}, {"10:12:FB", "Hikvision"},
+    {"18:68:CB", "Hikvision"}, {"18:80:25", "Hikvision"}, {"24:0F:9B", "Hikvision"},
+    {"24:28:FD", "Hikvision"}, {"24:32:AE", "Hikvision"}, {"24:48:45", "Hikvision"},
+    {"28:57:BE", "Hikvision"}, {"2C:A5:9C", "Hikvision"}, {"34:09:62", "Hikvision"},
+    {"3C:1B:F8", "Hikvision"}, {"40:AC:BF", "Hikvision"}, {"40:B5:70", "Hikvision"},
+    {"44:19:B6", "Hikvision"}, {"44:47:CC", "Hikvision"}, {"44:A6:42", "Hikvision"},
+    {"48:78:5B", "Hikvision"}, {"4C:1F:86", "Hikvision"}, {"4C:62:DF", "Hikvision"},
+    {"4C:BD:8F", "Hikvision"}, {"4C:F5:DC", "Hikvision"}, {"50:E5:38", "Hikvision"},
+    {"54:8C:81", "Hikvision"}, {"54:C4:15", "Hikvision"}, {"58:03:FB", "Hikvision"},
+    {"58:50:ED", "Hikvision"}, {"5C:34:5B", "Hikvision"}, {"64:DB:8B", "Hikvision"},
+    {"68:6D:BC", "Hikvision"}, {"74:3F:C2", "Hikvision"}, {"80:48:9F", "Hikvision"},
+    {"80:7C:62", "Hikvision"}, {"80:BE:AF", "Hikvision"}, {"80:F5:AE", "Hikvision"},
+    {"84:94:59", "Hikvision"}, {"84:9A:40", "Hikvision"}, {"88:DE:39", "Hikvision"},
+    {"8C:22:D2", "Hikvision"}, {"8C:E7:48", "Hikvision"}, {"94:E1:AC", "Hikvision"},
+    {"98:8B:0A", "Hikvision"}, {"98:9D:E5", "Hikvision"}, {"98:DF:82", "Hikvision"},
+    {"98:F1:12", "Hikvision"}, {"A0:FF:0C", "Hikvision"}, {"A4:14:37", "Hikvision"},
+    {"A4:29:02", "Hikvision"}, {"A4:4B:D9", "Hikvision"}, {"A4:A4:59", "Hikvision"},
+    {"A4:D5:C2", "Hikvision"}, {"AC:B9:2F", "Hikvision"}, {"AC:CB:51", "Hikvision"},
+    {"B0:FF:0D", "Hikvision"}, {"B4:A3:82", "Hikvision"}, {"BC:5E:33", "Hikvision"},
+    {"BC:9B:5E", "Hikvision"}, {"BC:AD:28", "Hikvision"}, {"BC:BA:C2", "Hikvision"},
+    {"C0:51:7E", "Hikvision"}, {"C0:56:E3", "Hikvision"}, {"C0:6D:ED", "Hikvision"},
+    {"C4:2F:90", "Hikvision"}, {"C8:A7:02", "Hikvision"}, {"CC:13:F3", "Hikvision"},
+    {"D4:E8:53", "Hikvision"}, {"DC:07:F8", "Hikvision"}, {"DC:D2:6A", "Hikvision"},
+    {"E0:BA:AD", "Hikvision"}, {"E0:CA:3C", "Hikvision"}, {"E0:DF:13", "Hikvision"},
+    {"E4:D5:8B", "Hikvision"}, {"E8:A0:ED", "Hikvision"}, {"EC:A9:71", "Hikvision"},
+    {"EC:C8:9C", "Hikvision"}, {"F8:4D:FC", "Hikvision"}, {"FC:9F:FD", "Hikvision"},
+    /* Ezviz (Hikvision'dan ayri bloklar) */
+    {"0C:A6:4C", "Ezviz"}, {"20:BB:BC", "Ezviz"}, {"34:C6:DD", "Ezviz"},
+    {"38:F2:5D", "Ezviz"}, {"54:D6:0D", "Ezviz"}, {"58:8F:CF", "Ezviz"},
+    {"64:24:4D", "Ezviz"}, {"64:F2:FB", "Ezviz"}, {"78:A6:A0", "Ezviz"},
+    {"78:C1:AE", "Ezviz"}, {"94:EC:13", "Ezviz"}, {"AC:1C:26", "Ezviz"},
+    {"EC:97:E0", "Ezviz"}, {"F4:70:18", "Ezviz"}, {"FC:24:22", "Ezviz"},
+    /* Dahua */
+    {"08:ED:ED", "Dahua"}, {"14:A7:8B", "Dahua"}, {"24:52:6A", "Dahua"},
+    {"38:AF:29", "Dahua"}, {"3C:E3:6B", "Dahua"}, {"3C:EF:8C", "Dahua"},
+    {"4C:11:BF", "Dahua"}, {"5C:F5:1A", "Dahua"}, {"64:FD:29", "Dahua"},
+    {"6C:1C:71", "Dahua"}, {"74:C9:29", "Dahua"}, {"8C:E9:B4", "Dahua"},
+    {"90:02:A9", "Dahua"}, {"98:F9:CC", "Dahua"}, {"9C:14:63", "Dahua"},
+    {"A0:BD:1D", "Dahua"}, {"B4:4C:3B", "Dahua"}, {"BC:32:5F", "Dahua"},
+    {"C0:39:5A", "Dahua"}, {"C4:AA:C4", "Dahua"}, {"D4:43:0E", "Dahua"},
+    {"E0:2E:FE", "Dahua"}, {"E0:50:8B", "Dahua"}, {"E4:24:6C", "Dahua"},
+    {"F4:B1:C2", "Dahua"}, {"FC:5F:49", "Dahua"}, {"FC:B6:9D", "Dahua"},
+    /* Amcrest / Lorex */
+    {"00:65:1E", "Amcrest"}, {"9C:8E:CD", "Amcrest"}, {"A0:60:32", "Amcrest"},
+    {"00:1F:54", "Lorex"},
     /* Axis */
     {"00:40:8C", "Axis"}, {"AC:CC:8E", "Axis"}, {"B8:A4:4F", "Axis"},
-    {"00:0A:C5", "Axis"},
+    {"E8:27:25", "Axis"},
     /* Hanwha / Samsung Techwin */
-    {"00:16:6C", "Hanwha"}, {"00:09:18", "Hanwha"}, {"00:1C:F0", "Hanwha"},
-    /* Vivotek */
-    {"00:02:D1", "Vivotek"}, {"00:22:2B", "Vivotek"},
-    /* Foscam */
-    {"00:62:6E", "Foscam"}, {"9C:8E:CD", "Foscam"}, {"C4:D6:55", "Foscam"},
-    /* Reolink */
-    {"EC:71:DB", "Reolink"}, {"40:7C:7D", "Reolink"},
-    /* Bosch */
-    {"00:07:5F", "Bosch"}, {"00:1C:44", "Bosch"},
-    /* Pelco */
-    {"00:04:7D", "Pelco"},
+    {"00:09:18", "Hanwha"}, {"44:B4:23", "Hanwha"}, {"8C:1D:55", "Hanwha"},
+    {"E4:30:22", "Hanwha"},
     /* Uniview (UNV) */
-    {"48:EA:63", "Uniview"}, {"9C:8E:99", "Uniview"}, {"AC:64:17", "Uniview"},
+    {"14:BA:88", "Uniview"}, {"48:EA:63", "Uniview"}, {"6C:F1:7E", "Uniview"},
+    {"88:26:3F", "Uniview"}, {"C4:79:05", "Uniview"},
+    /* Reolink */
+    {"EC:71:DB", "Reolink"},
     /* TP-Link / Tapo / Kasa */
     {"30:DE:4B", "TP-Link"}, {"9C:53:22", "TP-Link"}, {"60:32:B1", "TP-Link"},
-    {"B0:4E:26", "TP-Link"},
-    /* D-Link cameras */
-    {"00:1B:11", "D-Link"}, {"28:10:7B", "D-Link"}, {"00:80:C8", "D-Link"},
+    {"B0:4E:26", "TP-Link"}, {"34:F7:16", "TP-Link"}, {"54:A7:03", "TP-Link"},
+    {"9C:A6:15", "TP-Link"}, {"B0:BE:76", "TP-Link"},
+    /* Xiaomi / YI */
+    {"78:11:DC", "Xiaomi"}, {"34:CE:00", "Xiaomi"}, {"04:CF:8C", "Xiaomi"},
+    {"28:6C:07", "Xiaomi"}, {"50:64:2B", "Xiaomi"}, {"7C:49:EB", "Xiaomi"},
+    {"58:70:C6", "YI"},
+    /* Ubiquiti / UniFi Protect */
+    {"00:15:6D", "Ubiquiti"}, {"04:18:D6", "Ubiquiti"}, {"24:5A:4C", "Ubiquiti"},
+    {"44:D9:E7", "Ubiquiti"}, {"68:D7:9A", "Ubiquiti"}, {"74:AC:B9", "Ubiquiti"},
+    {"78:45:58", "Ubiquiti"}, {"F4:E2:C6", "Ubiquiti"},
+    /* Wyze */
+    {"2C:AA:8E", "Wyze"}, {"7C:78:B2", "Wyze"}, {"80:48:2C", "Wyze"},
+    {"D0:3F:27", "Wyze"}, {"F0:C8:8B", "Wyze"},
+    /* Foscam (IEEE'de kayitli degil; saha gozlemi) */
+    {"00:62:6E", "Foscam"},
+    /* D-Link */
+    {"00:1B:11", "D-Link"}, {"00:1C:F0", "D-Link"}, {"28:10:7B", "D-Link"},
+    {"00:80:C8", "D-Link"},
     /* Panasonic */
-    {"00:80:F0", "Panasonic"}, {"00:1B:2E", "Panasonic"},
-    /* Mobotix / Arecont / GeoVision / Grandstream */
-    {"00:03:C5", "Mobotix"}, {"00:1A:07", "Arecont"}, {"00:13:E2", "GeoVision"},
-    {"00:0B:82", "Grandstream"},
-    /* Wyze / Xiaomi / XiongMai (XMEye) */
-    {"2C:AA:8E", "Wyze"}, {"7C:78:B2", "Wyze"},
-    {"78:11:DC", "Xiaomi"}, {"34:CE:00", "Xiaomi"},
-    {"38:AA:3C", "XiongMai"}, {"48:EA:63", "XiongMai"},
-    /* Others */
-    {"00:1A:8C", "Sony"}, {"00:1D:BA", "Sony"},
-    {"00:0F:7C", "ACTi"}, {"00:1E:06", "Wibrain"},
+    {"00:80:F0", "Panasonic"},
+    /* Sony */
+    {"00:1D:BA", "Sony"},
+    /* Bosch Security Systems */
+    {"00:01:31", "Bosch"}, {"00:04:63", "Bosch"}, {"30:F0:28", "Bosch"},
+    /* Diger kamera markalari */
+    {"00:02:D1", "Vivotek"}, {"00:03:C5", "Mobotix"}, {"00:1A:07", "Arecont"},
+    {"00:13:E2", "GeoVision"}, {"00:0B:82", "Grandstream"}, {"00:0F:7C", "ACTi"},
     {NULL, NULL}
 };
 
@@ -583,6 +638,16 @@ static int tcp_open(const char *ip, int port, int timeout_ms) {
     return fd;
 }
 
+/* Ilk connect basarisizsa port basina TEK retry. Kapali/filtreli portta
+ * ikinci deneme de hizli basarisiz olur; acik porttaki gecici kayip telafi edilir. */
+static int tcp_open_retry(const char *ip, int port) {
+    int fd = tcp_open(ip, port, SN_DISCOVERY_TIMEOUT_MS);
+#if SN_DISCOVERY_RETRY
+    if (fd < 0) fd = tcp_open(ip, port, SN_DISCOVERY_TIMEOUT_MS);
+#endif
+    return fd;
+}
+
 /* ========== Genişletilmiş port turu (fan-out) ========== */
 /* Ayni host uzerindeki cok sayida portu tek poll penceresinde dener.
  * Bloklamayan connect + SO_ERROR ile acik portlar toplanir.
@@ -742,14 +807,16 @@ static int rtsp_probe(const char *ip, int port, CameraDevice *cam) {
 }
 
 /* ========== HTTP sondası ========== */
-static int http_probe(const char *ip, int port, CameraDevice *cam) {
+/* Tek bir path icin GET + imza eslestirme. Donus: 2 = kamera UI,
+ * 1 = HTTP yaniti var ama imza yok, 0 = baglanti/yanit yok. */
+static int http_get_probe(const char *ip, int port, const char *path, CameraDevice *cam) {
     int fd = tcp_open(ip, port, 350);
     if (fd < 0) return 0;
 
-    char req[256];
+    char req[320];
     snprintf(req, sizeof(req),
-             "GET / HTTP/1.0\r\nHost: %s\r\nUser-Agent: BEAT-System/1.0\r\n"
-             "Connection: close\r\n\r\n", ip);
+             "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: BEAT-System/1.0\r\n"
+             "Connection: close\r\n\r\n", path, ip);
     sock_send_all(fd, req, (int)strlen(req), 350);
 
     char buf[4096];
@@ -786,12 +853,13 @@ static int http_probe(const char *ip, int port, CameraDevice *cam) {
             guess_manufacturer(buf, cam->manufacturer, CAM_MODEL_LEN);
         }
 
-        /* Kamera UI imza kelimeleri */
+        /* Kamera UI imza kelimeleri (path'e ozgu SOAP/Hi35xx izleri dahil) */
         const char *kws[] = {
             "hikvision", "dahua", "netsurveillance", "ip camera", "network camera",
             "webcam", "onvif", "streaming/channels", "isapi", "cgi-bin",
             "mjpeg", "dnvrs", "mjson", "dvrdvs", "vstarcam", "foscam", "reolink",
             "amcrest", "axis", "goahead", "web/admin", "dvr", "nvr", "video.cgi",
+            "soap-envelope", "tds:getdeviceinformation", "hi3510", "doc/page/login",
             NULL
         };
         for (int i = 0; kws[i]; i++) {
@@ -802,6 +870,25 @@ static int http_probe(const char *ip, int port, CameraDevice *cam) {
     }
     close(fd);
     return is_camera_ui ? 2 : (found ? 1 : 0);
+}
+
+static int http_probe(const char *ip, int port, CameraDevice *cam) {
+    int r = http_get_probe(ip, port, "/", cam);
+    if (r == 2) return 2;
+
+    int found = (r == 1);
+    static const char *extra_paths[] = {
+        "/cgi-bin/hi3510/param.cgi",   /* jenerik Hisilicon Hi35xx */
+        "/onvif/device_service",       /* ONVIF device service */
+        "/doc/page/login.asp",         /* Hikvision web arayuzu */
+        NULL
+    };
+    for (int i = 0; extra_paths[i]; i++) {
+        int e = http_get_probe(ip, port, extra_paths[i], cam);
+        if (e == 2) return 2;
+        if (e == 1) found = 1;
+    }
+    return found ? 1 : 0;
 }
 
 /* ========== TLS sertifika sondası (443/8443) ========== */
@@ -1194,7 +1281,7 @@ static void probe_host(const char *ip) {
     for (int i = 0; i < PROBE_PORT_COUNT; i++) {
         if (g_cancel) return;
         int port = k_probe_ports[i];
-        int fd = tcp_open(ip, port, 250);
+        int fd = tcp_open_retry(ip, port);
         if (fd >= 0) {
             close(fd);
             open_any = 1;
@@ -1203,11 +1290,12 @@ static void probe_host(const char *ip) {
         }
     }
 
-    /* Genisletilmis port turu: yalnizca MAC'i cozulen (agda var olan) hostlarda.
-     * Standart disi porta tasinmis RTSP/HTTP arayuzlerini yakalar. */
+    /* Genisletilmis port turu: MAC'i cozulen VEYA standart turda en az bir
+     * portu acik olan hostlarda. Boylece ARP kacagi yasayan gercek cihazlar
+     * da standart disi RTSP/HTTP portlariyla yakalanir. */
     int ext_n = 0;
     int ext_opened[EXT_PORT_COUNT];
-    if (mac && !g_cancel) {
+    if (!g_cancel && (mac || open_any)) {
         ext_n = tcp_sweep_fanout(ip, k_ext_ports, EXT_PORT_COUNT,
                                  ext_opened, EXT_PORT_COUNT, 250);
         if (ext_n > 0) {
@@ -1372,20 +1460,35 @@ static void probe_host(const char *ip) {
     /* Kamera sayılmak için asgari kanıt: RTSP, ONVIF, HTTP imza, OUI veya üretici port */
     unsigned cam_evidence = CAM_EV_RTSP | CAM_EV_ONVIF | CAM_EV_HTTP | CAM_EV_OUI |
                             CAM_EV_VPORT | CAM_EV_TLS;
-    if ((cam.evidence & cam_evidence) == 0) return; /* yalnız rastgele açık port: kamera değil */
+    int unidentified = 0;
+    if ((cam.evidence & cam_evidence) == 0) {
+        /* Kamera imzali port acik ama kanit zayif: silmek yerine dusuk
+         * guvenli aday olarak goster. MAC cozulemeyen/HTTP imzasi taninmayan
+         * gercek cihazlar da boylece listede kalir. */
+        if (!(cam.evidence & CAM_EV_PORT)) return; /* yalniz rastgele acik port */
+        unidentified = 1;
+        cam.confidence = 15;
+        snprintf(cam.manufacturer, CAM_MODEL_LEN, "Bilinmiyor");
+        if (!cam.vendor[0]) snprintf(cam.vendor, MAX_VENDOR_LEN, "Bilinmiyor");
+        if (!cam.model[0]) snprintf(cam.model, CAM_MODEL_LEN, "Tanimlanamayan aday");
+    }
 
     /* Kanıt metni */
     char ev[CAM_EVIDENCE_LEN] = {0};
-    if (cam.evidence & CAM_EV_PORT)      strcat(ev, "acik-port,");
-    if (cam.evidence & CAM_EV_RTSP)      strcat(ev, "rtsp-yanit,");
-    if (cam.evidence & CAM_EV_RTSP_AUTH) strcat(ev, "kimlik-gerekli,");
-    if (cam.evidence & CAM_EV_HTTP)      strcat(ev, "http-kamera-ui,");
-    if (cam.evidence & CAM_EV_ONVIF)     strcat(ev, "onvif,");
-    if (cam.evidence & CAM_EV_OUI)       strcat(ev, "oui-uretici,");
-    if (cam.evidence & CAM_EV_VPORT)     strcat(ev, "uretici-port,");
-    if (cam.evidence & CAM_EV_TLS)       strcat(ev, "tls-sertifika,");
-    int el = (int)strlen(ev);
-    if (el > 0 && ev[el-1] == ',') ev[el-1] = '\0';
+    if (unidentified) {
+        strncpy(ev, "acik-port (tanimlanamadi)", sizeof(ev) - 1);
+    } else {
+        if (cam.evidence & CAM_EV_PORT)      strcat(ev, "acik-port,");
+        if (cam.evidence & CAM_EV_RTSP)      strcat(ev, "rtsp-yanit,");
+        if (cam.evidence & CAM_EV_RTSP_AUTH) strcat(ev, "kimlik-gerekli,");
+        if (cam.evidence & CAM_EV_HTTP)      strcat(ev, "http-kamera-ui,");
+        if (cam.evidence & CAM_EV_ONVIF)     strcat(ev, "onvif,");
+        if (cam.evidence & CAM_EV_OUI)       strcat(ev, "oui-uretici,");
+        if (cam.evidence & CAM_EV_VPORT)     strcat(ev, "uretici-port,");
+        if (cam.evidence & CAM_EV_TLS)       strcat(ev, "tls-sertifika,");
+        int el = (int)strlen(ev);
+        if (el > 0 && ev[el-1] == ',') ev[el-1] = '\0';
+    }
     strncpy(cam.evidence_text, ev, CAM_EVIDENCE_LEN - 1);
 
     cam.discovered_at = time(NULL);
@@ -1394,7 +1497,9 @@ static void probe_host(const char *ip) {
     g_results.responded_hosts++;
     platform_mutex_unlock(&g_lock);
 
-    sentinel_discovery_log("Kamera adayi: %s (skor %d) [%s]", ip, cam.confidence, cam.evidence_text);
+    sentinel_discovery_log("%s: %s (skor %d) [%s]",
+                           unidentified ? "Tanimlanamayan aday" : "Kamera adayi",
+                           ip, cam.confidence, cam.evidence_text);
 
     /* Erişim motoruna HTTP bağlamını (bypass/ONVIF/snapshot için) bildir */
     {

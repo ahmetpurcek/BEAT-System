@@ -200,6 +200,8 @@ typedef struct {
 int  sn_init(const char *cfg_path);
 void sn_shutdown(void);
 int  sn_load_config(const char *path);
+int  sn_get_fuzz_config(int *rate, int *max);
+int  sn_set_fuzz_config(int rate, int max);
 
 /* ========== Orkestrator ========== */
 int  sn_start_run(void);          /* arka plan thread, 0 = basladi */

@@ -385,8 +385,10 @@ int sn_fuzz_run(SnTarget *t) {
 
     FzCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
-    ctx.rate  = env_int("SN_FUZZ_RATE", FZ_RATE_DEFAULT);
-    ctx.max_req = env_int("SN_FUZZ_MAX", FZ_MAX_REQ_DEFAULT);
+    int cfg_rate = 0, cfg_max = 0;
+    sn_get_fuzz_config(&cfg_rate, &cfg_max);
+    ctx.rate  = env_int("SN_FUZZ_RATE", cfg_rate > 0 ? cfg_rate : FZ_RATE_DEFAULT);
+    ctx.max_req = env_int("SN_FUZZ_MAX", cfg_max > 0 ? cfg_max : FZ_MAX_REQ_DEFAULT);
     ctx.seed  = (unsigned)env_int("SN_FUZZ_SEED", (int)(time(NULL) ^ (unsigned)getpid()));
     ctx.rng   = ctx.seed ? ctx.seed : 0x1234567u;
 

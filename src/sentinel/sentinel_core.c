@@ -354,6 +354,26 @@ static void cfg_apply_section_defaults(void) {
     if (g_cfg.timeout_ms <= 0) g_cfg.timeout_ms = 2500;
 }
 
+int sn_get_fuzz_config(int *rate, int *max) {
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    int r = g_cfg.fuzz_rate > 0 ? g_cfg.fuzz_rate : 8;
+    int m = g_cfg.fuzz_max > 0 ? g_cfg.fuzz_max : 400;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    if (rate) *rate = r;
+    if (max) *max = m;
+    return 0;
+}
+
+int sn_set_fuzz_config(int rate, int max) {
+    if (rate < 1 || rate > 1000 || max < 1 || max > 1000000) return -1;
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    g_cfg.fuzz_rate = rate;
+    g_cfg.fuzz_max = max;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("konfigurasyon: fuzz rate=%d/s max=%d", rate, max);
+    return 0;
+}
+
 /* ==================== Init / shutdown ==================== */
 
 int sn_init(const char *cfg_path) {
@@ -554,7 +574,22 @@ int sn_surface_scan(void) {
             if (c->mac[0])         snprintf(t->mac, sizeof(t->mac), "%s", c->mac);
             t->rtsp_port  = c->rtsp_port;
             t->http_port  = c->http_port;
-            t->onvif_port = c->has_onvif ? 80 : 0;
+            /* ONVIF device_service HTTP uzerinden calisir; discovery'nin
+             * buldugu gercek HTTP portunu kullan, 80'e sabitleme. */
+            t->onvif_port = 0;
+            if (c->has_onvif) {
+                if (c->http_port > 0) {
+                    t->onvif_port = c->http_port;
+                } else {
+                    for (int pi = 0; pi < c->port_count; pi++) {
+                        int p = c->ports[pi];
+                        if (p == 80 || p == 8080 || p == 8000 || p == 8888) {
+                            t->onvif_port = p;
+                            break;
+                        }
+                    }
+                }
+            }
             t->evidence   = c->evidence;
             t->confidence = c->confidence;
             t->seen_at    = c->discovered_at ? c->discovered_at : time(NULL);
@@ -602,8 +637,8 @@ static void *orchestrator_main(void *arg) {
         { SN_PH_FINGERPRINT, sn_fingerprint_target, 1, 1 },
         { SN_PH_FIRMWARE,    NULL,                 0, 1 },
         { SN_PH_PROTOCOL,    sn_protocol_run,      1, 1 },
-        { SN_PH_FUZZ,        sn_fuzz_run,          1, 1 },
-        { SN_PH_CLOUD,       sn_cloud_run,         1, 1 },
+        { SN_PH_FUZZ,        sn_fuzz_run,          g_cfg.fuzz_enabled, 1 },
+        { SN_PH_CLOUD,       sn_cloud_run,         g_cfg.cloud_enabled, 1 },
         { SN_PH_PIVOT,       NULL,                 1, 1 },
         { SN_PH_EXPLOIT,     sn_exploit_decide,    1, 1 },
     };

@@ -14,6 +14,7 @@
  */
 #include "sentinel_access.h"
 #include "sentinel_vuln.h"
+#include "sentinel.h"
 #include "sentinel_net.h"
 #include "sentinel_video.h"
 
@@ -264,6 +265,24 @@ static int ca_is_cancelled(int idx) {
     platform_mutex_unlock(&g_lock);
     return c;
 }
+/* Basarili erisimde SnFinding uret. detail formati sentinel_exploit.c'deki
+ * find_validated_cred() sozlesmesiyle ayni olmali: "user=<u> pass=<p>". */
+static void ca_record_cred_finding(const char *ip, const char *user, const char *pass) {
+    if (!ip || !ip[0] || !user || !user[0] || !pass || !pass[0]) return;
+    SnFinding f;
+    memset(&f, 0, sizeof(f));
+    snprintf(f.target, sizeof(f.target), "%s", ip);
+    snprintf(f.cls, sizeof(f.cls), "camera_cred");
+    snprintf(f.title, sizeof(f.title), "Kamera erisimi dogrulandi: %s", ip);
+    snprintf(f.detail, sizeof(f.detail), "user=%s pass=%s", user, pass);
+    snprintf(f.vector, sizeof(f.vector), "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N");
+    snprintf(f.severity, sizeof(f.severity), "yuksek");
+    f.cvss = 8.2;
+    f.confidence = 95;
+    snprintf(f.status, sizeof(f.status), "validated");
+    sn_finding_add(&f);
+}
+
 static void ca_finish_ok(int idx, const char *path, const char *user,
                          const char *pass, int open_stream) {
     platform_mutex_lock(&g_lock);
@@ -286,6 +305,7 @@ static void ca_finish_ok(int idx, const char *path, const char *user,
     snprintf(j->last_error, CA_ERR_LEN, "%s",
              open_stream ? "acik akis" : "kimlik dogrulandi");
     platform_mutex_unlock(&g_lock);
+    ca_record_cred_finding(j->ip, user, pass);
 }
 static void ca_finish_fail(int idx, const char *why) {
     platform_mutex_lock(&g_lock);
@@ -427,6 +447,7 @@ static int ca_try_cred_http(int idx, const char *ip, int http_port,
                  detail[0] ? detail : "ok");
     }
     platform_mutex_unlock(&g_lock);
+    ca_record_cred_finding(ip, user, pass);
     return 1;
 }
 
@@ -659,6 +680,7 @@ static void ca_process(int idx) {
                 snprintf(j->found_url, CAM_URL_LEN, "%s", di.stream_uri);
                 snprintf(j->last_error, CA_ERR_LEN, "ONVIF ile erisim");
                 platform_mutex_unlock(&g_lock);
+                ca_record_cred_finding(cfg.ip, onvif_seed[i].user, onvif_seed[i].pass);
                 return;
             }
         }

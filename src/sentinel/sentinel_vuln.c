@@ -3,6 +3,7 @@
  */
 #include "sentinel_vuln.h"
 #include "sentinel_net.h"
+#include "sentinel.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +11,82 @@
 #include <strings.h>
 #include <ctype.h>
 #include <time.h>
+
+/* =====================================================================
+ * SnFinding koprusu
+ * ===================================================================== */
+static double vuln_mask_score(unsigned mask, const char **vec_out) {
+    if (mask & (CAM_VULN_DAHUA_LOGIN | CAM_VULN_XIONGMAI_BACKDOOR)) {
+        if (vec_out) *vec_out = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N";
+        return 9.1;
+    }
+    if (mask & CAM_VULN_HIK_ISAPI_TOKEN) {
+        if (vec_out) *vec_out = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N";
+        return 7.5;
+    }
+    if (vec_out) *vec_out = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N";
+    return 5.3;
+}
+
+static const char *vuln_severity(double cvss) {
+    if (cvss >= 9.0) return "kritik";
+    if (cvss >= 7.0) return "yuksek";
+    if (cvss >= 4.0) return "orta";
+    if (cvss > 0.0)  return "dusuk";
+    return "bilgi";
+}
+
+static void vuln_record_finding(const char *ip, unsigned mask, const char *detail) {
+    if (!ip || !mask) return;
+    const char *vec = NULL;
+    double cvss = vuln_mask_score(mask, &vec);
+    SnFinding f;
+    memset(&f, 0, sizeof(f));
+    snprintf(f.target, sizeof(f.target), "%s", ip);
+    snprintf(f.cls, sizeof(f.cls), "camera_vuln");
+    snprintf(f.title, sizeof(f.title), "Kamera zafiyeti: ");
+    size_t tl = strlen(f.title);
+    if (mask & CAM_VULN_DAHUA_LOGIN)
+        snprintf(f.title + tl, sizeof(f.title) - tl, "Dahua RPC2 kimlik atlatma ");
+    if (mask & CAM_VULN_XIONGMAI_BACKDOOR)
+        snprintf(f.title + tl, sizeof(f.title) - tl, "XiongMai arka kapi ");
+    if (mask & CAM_VULN_HIK_ISAPI_TOKEN)
+        snprintf(f.title + tl, sizeof(f.title) - tl, "Hikvision ISAPI token sizintisi ");
+    if (mask & CAM_VULN_HIK_USERS)
+        snprintf(f.title + tl, sizeof(f.title) - tl, "Hikvision kullanici sizintisi ");
+    if (mask & CAM_VULN_ANON_INFO)
+        snprintf(f.title + tl, sizeof(f.title) - tl, "kimliksiz device-info ");
+    snprintf(f.detail, sizeof(f.detail), "%s (mask=0x%x)",
+             detail && detail[0] ? detail : "HTTP sondasi olumlu yanit verdi", mask);
+    snprintf(f.vector, sizeof(f.vector), "%s", vec ? vec : "");
+    snprintf(f.severity, sizeof(f.severity), "%s", vuln_severity(cvss));
+    f.cvss = cvss;
+    f.confidence = 90;
+    snprintf(f.status, sizeof(f.status), "validated");
+    sn_finding_add(&f);
+}
+
+static void vuln_record_fingerprint(const char *ip, const char *vendor,
+                                    const char *model, const char *fw,
+                                    const char *serial) {
+    if (!ip || !ip[0]) return;
+    SnFinding f;
+    memset(&f, 0, sizeof(f));
+    snprintf(f.target, sizeof(f.target), "%s", ip);
+    snprintf(f.cls, sizeof(f.cls), "camera_vuln");
+    snprintf(f.title, sizeof(f.title), "Kamera HTTP parmak izi kimliksiz acik");
+    snprintf(f.detail, sizeof(f.detail), "vendor=%s model=%s fw=%s serial=%s",
+             vendor && vendor[0] ? vendor : "?",
+             model && model[0] ? model : "?",
+             fw && fw[0] ? fw : "?",
+             serial && serial[0] ? serial : "?");
+    snprintf(f.vector, sizeof(f.vector), "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N");
+    snprintf(f.severity, sizeof(f.severity), "orta");
+    f.cvss = 5.3;
+    f.confidence = 85;
+    snprintf(f.status, sizeof(f.status), "validated");
+    sn_finding_add(&f);
+}
 
 /* =====================================================================
  * Yardimcilar
@@ -304,6 +381,8 @@ int sentinel_vuln_fingerprint_http(const char *ip, int port, int tls,
         }
         if (hits >= 4) break;
     }
+    if (hits > 0)
+        vuln_record_fingerprint(ip, vendor, model, firmware, serial_out);
     return hits;
 }
 
@@ -447,6 +526,7 @@ unsigned sentinel_vuln_probe_authbypass(const char *ip, int port, int tls,
     if (do_dah) { unsigned m = probe_dahua(ip, port, tls, d, sizeof(d));    if (m) { mask |= m; if (!detail[0]) { strncpy(detail, d, dlen - 1); detail[dlen-1]='\0'; } } }
     if (do_xio) { unsigned m = probe_xiongmai(ip, port, tls, d, sizeof(d)); if (m) { mask |= m; if (!detail[0]) { strncpy(detail, d, dlen - 1); detail[dlen-1]='\0'; } } }
     { unsigned m = probe_anon_info(ip, port, tls, d, sizeof(d)); if (m) { mask |= m; if (!detail[0]) { strncpy(detail, d, dlen - 1); detail[dlen-1]='\0'; } } }
+    vuln_record_finding(ip, mask, detail);
     return mask;
 }
 

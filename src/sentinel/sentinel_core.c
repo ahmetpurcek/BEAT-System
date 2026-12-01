@@ -655,6 +655,7 @@ int sn_surface_scan(void) {
         snprintf(base, sizeof(base), "%s", c->ip);
         if (sn_add_target(base) == 0) added++;
 
+        int derived_http = 0;
         if (g_lock_ready) platform_mutex_lock(&g_lock);
         int idx = target_find(base);
         if (idx >= 0) {
@@ -664,6 +665,19 @@ int sn_surface_scan(void) {
             if (c->mac[0])         snprintf(t->mac, sizeof(t->mac), "%s", c->mac);
             t->rtsp_port  = c->rtsp_port;
             t->http_port  = c->http_port;
+            /* discovery web portunu tespit edemediyse acik port listesinden
+             * bilinen bir web portu sec. Aksi halde faz2/4/5 yalnizca 80/8080
+             * deneyip cihazi "erisilemez" sayiyordu. */
+            if (t->http_port <= 0) {
+                static const int web_ports[] = { 80, 443, 8000, 8080, 8081,
+                                                 8088, 8888, 81, 88, 8090 };
+                for (int pi = 0; pi < c->port_count && t->http_port <= 0; pi++) {
+                    for (size_t wi = 0; wi < sizeof(web_ports)/sizeof(web_ports[0]); wi++) {
+                        if (c->ports[pi] == web_ports[wi]) { t->http_port = c->ports[pi]; break; }
+                    }
+                }
+                derived_http = t->http_port;
+            }
             /* ONVIF device_service HTTP uzerinden calisir; discovery'nin
              * buldugu gercek HTTP portunu kullan, 80'e sabitleme. */
             t->onvif_port = 0;
@@ -685,6 +699,10 @@ int sn_surface_scan(void) {
             t->seen_at    = c->discovered_at ? c->discovered_at : time(NULL);
         }
         if (g_lock_ready) platform_mutex_unlock(&g_lock);
+        /* Log kilit DISINDA (kilit tutarken I/O yapilmaz). */
+        if (derived_http > 0)
+            sn_logf("faz1: %s http portu=%d (discovery port listesinden)",
+                    c->ip, derived_http);
     }
 
     SnTarget snap[SN_MAX_TARGETS];

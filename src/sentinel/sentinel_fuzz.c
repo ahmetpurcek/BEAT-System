@@ -330,27 +330,30 @@ static int fz_send(SnTarget *t, const FzSeed *s, const char *req,
 }
 
 /* Canlilik sondasi: hedef hala konusuyor mu? 1 = evet, 0 = hayir. */
+/* Canlilik sondasi: HTTP once, sonra RTSP. ONCEKI HATA: RTSP portu varsa
+ * HTTP hic denenmiyordu; RTSP'si filtreli/kapali ama web arayuzu acik bir
+ * cihaz "hedef kapali" sanilip fuzzing atlanıyordu. Her protokol tek
+ * denemedir; ilk yanit yeterlidir. */
 static int fz_alive(SnTarget *t) {
     char resp[1024];
-    for (int attempt = 0; attempt < 2; attempt++) {
+    struct { int port; int is_rtsp; } probes[3];
+    int np = 0;
+    if (t->http_port > 0)  { probes[np].port = t->http_port;  probes[np].is_rtsp = 0; np++; }
+    if (t->rtsp_port > 0)  { probes[np].port = t->rtsp_port;  probes[np].is_rtsp = 1; np++; }
+    if (np == 0)           { probes[np].port = 80;            probes[np].is_rtsp = 0; np++; }
+
+    for (int i = 0; i < np; i++) {
         CamConn c;
         memset(&c, 0, sizeof(c));
-        int port = t->http_port > 0 ? t->http_port : 80;
-        if (t->rtsp_port > 0) port = t->rtsp_port;
-        if (sentinel_net_conn_open(&c, t->ip, port, FZ_TIMEOUT_MS, 0) != 0) {
-            struct timespec ts = { 1, 0 };
-            nanosleep(&ts, NULL);
+        if (sentinel_net_conn_open(&c, t->ip, probes[i].port, FZ_TIMEOUT_MS, 0) != 0)
             continue;
-        }
-        const char *probe = t->rtsp_port > 0
+        const char *probe = probes[i].is_rtsp
             ? "OPTIONS rtsp://x/ RTSP/1.0\r\nCSeq: 1\r\n\r\n"
             : "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
         sentinel_net_conn_write(&c, probe, (int)strlen(probe), FZ_TIMEOUT_MS);
         int n = sentinel_net_conn_read(&c, resp, sizeof(resp) - 1, FZ_TIMEOUT_MS);
         sentinel_net_conn_close(&c);
         if (n > 0) return 1;
-        struct timespec ts = { 1, 0 };
-        nanosleep(&ts, NULL);
     }
     return 0;
 }

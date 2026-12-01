@@ -17,6 +17,7 @@
  */
 #include "sentinel.h"
 #include "sentinel_net.h"
+#include "sentinel_vuln.h"
 #include "sentinel_discovery.h"
 #include "utils.h"
 
@@ -464,9 +465,9 @@ int sn_fingerprint_target(SnTarget *t) {
     char body[4096];
     CamHttpResp r;
 
-    /* HTTP parmak izi (birden fazla port) */
-    int ports[3] = { t->http_port, 80, 8080 };
-    for (int i = 0; i < 3; i++) {
+    /* HTTP parmak izi: bilinen port + ONVIF portu + yaygin web portlari. */
+    int ports[6] = { t->http_port, t->onvif_port, 80, 8080, 8000, 8081 };
+    for (int i = 0; i < 6; i++) {
         int p = ports[i];
         if (p <= 0) continue;
         int dup = 0;
@@ -576,6 +577,19 @@ int sn_protocol_run(SnTarget *t) {
 
     if (t->sdk_port > 0) dvrip_probe(t, t->sdk_port);
     else dvrip_probe(t, 37777);
+
+    /* Bilinen zafiyet sondalari (kimlik denemesi YAPMAZ): Hikvision ISAPI
+     * token/kullanici sizintisi, Dahua RPC2 atlatma, XiongMai arka kapi,
+     * kimliksiz device-info. Sonuclar sn_finding_add ile bulguya yazilir. */
+    if (t->http_port > 0) {
+        int tls = (t->http_port == 443 || t->http_port == 8443);
+        char vd[256] = {0};
+        unsigned vm = sentinel_vuln_probe_authbypass(
+            t->ip, t->http_port, tls,
+            t->vendor[0] ? t->vendor : NULL, vd, sizeof(vd));
+        if (vm) sn_logf("vuln: %s maske=0x%x (%s)", t->ip, vm, vd[0] ? vd : "-");
+        else    sn_logf("vuln: %s bilinen zafiyet imzasi yok", t->ip);
+    }
 
     SnFinding tmp[SN_MAX_FINDINGS];
     int now = sn_get_findings(tmp, SN_MAX_FINDINGS);

@@ -54,6 +54,11 @@ static int      g_cfg_loaded = 0;
 
 static platform_mutex_t g_lock;
 static int g_lock_ready = 0;
+/* Log halkasi AYRI kilit kullanir: sn_logf() durum kilidi tutulurken de
+ * cagrilabilir. aksi halde non-recursive mutex uzerinde self-deadlock olur
+ * (kamera bulununca sn_add_target -> sn_logf kilitlenmesi). */
+static platform_mutex_t g_log_lock;
+static int g_log_lock_ready = 0;
 
 static SnTarget  g_targets[SN_MAX_TARGETS];
 static int       g_target_n = 0;
@@ -110,11 +115,11 @@ void sn_logf(const char *fmt, ...) {
     char ts[32];
     time_now_hms(ts, sizeof(ts));
 
-    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    if (g_log_lock_ready) platform_mutex_lock(&g_log_lock);
     int idx = g_log_n % SN_MAX_LOG;
     snprintf(g_log[idx], sizeof(g_log[idx]), "[%s] %s", ts, line);
     g_log_n++;
-    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    if (g_log_lock_ready) platform_mutex_unlock(&g_log_lock);
 
     fprintf(stderr, "[SENTINEL] %s\n", line);
 }
@@ -387,6 +392,22 @@ int sn_set_aggressiveness(int level) {
     return 0;
 }
 
+int sn_set_fuzz_enabled(int enabled) {
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    g_cfg.fuzz_enabled = enabled ? 1 : 0;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("konfigurasyon: fuzz=%s", enabled ? "acik" : "kapali");
+    return 0;
+}
+
+int sn_set_cloud_enabled(int enabled) {
+    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    g_cfg.cloud_enabled = enabled ? 1 : 0;
+    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    sn_logf("konfigurasyon: cloud=%s", enabled ? "acik" : "kapali");
+    return 0;
+}
+
 int sn_set_pivot_enabled(int enabled) {
     if (g_lock_ready) platform_mutex_lock(&g_lock);
     g_cfg.pivot_enabled = enabled ? 1 : 0;
@@ -426,6 +447,10 @@ int sn_init(const char *cfg_path) {
         if (platform_mutex_init(&g_lock) != 0) return -1;
         g_lock_ready = 1;
     }
+    if (!g_log_lock_ready) {
+        if (platform_mutex_init(&g_log_lock) != 0) return -1;
+        g_log_lock_ready = 1;
+    }
     memset(&g_st, 0, sizeof(g_st));
     for (int i = 0; i < SN_PH_COUNT; i++) g_st.pstate[i] = SPS_PENDING;
 
@@ -462,6 +487,7 @@ void sn_shutdown(void) {
         return; /* use-after-free'yi onlemek icin destroy etme */
     }
     run_thread_reap();
+    if (g_log_lock_ready) { platform_mutex_destroy(&g_log_lock); g_log_lock_ready = 0; }
     if (g_lock_ready) { platform_mutex_destroy(&g_lock); g_lock_ready = 0; }
 }
 
@@ -488,6 +514,7 @@ void sn_fw_state_set(const SnFwResult *r) {
 
 int sn_add_target(const char *ip) {
     if (!ip || !*ip) return -1;
+    int is_new = 0;
     if (g_lock_ready) platform_mutex_lock(&g_lock);
     int idx = target_find(ip);
     if (idx < 0) {
@@ -499,10 +526,13 @@ int sn_add_target(const char *ip) {
         memset(&g_targets[idx], 0, sizeof(SnTarget));
         snprintf(g_targets[idx].ip, sizeof(g_targets[idx].ip), "%s", ip);
         g_targets[idx].seen_at = time(NULL);
-        sn_logf("hedef eklendi: %s", ip);
+        is_new = 1;
     }
     g_st.target_count = g_target_n;
     if (g_lock_ready) platform_mutex_unlock(&g_lock);
+
+    /* Log kilit DISINDA: kilit tutarken I/O yapilmaz. */
+    if (is_new) sn_logf("hedef eklendi: %s", ip);
     return 0;
 }
 
@@ -570,7 +600,7 @@ int sn_get_findings(SnFinding *out, int max) {
 
 int sn_get_log(char lines[][256], int max) {
     if (!lines || max <= 0) return 0;
-    if (g_lock_ready) platform_mutex_lock(&g_lock);
+    if (g_log_lock_ready) platform_mutex_lock(&g_log_lock);
     int total = g_log_n < SN_MAX_LOG ? g_log_n : SN_MAX_LOG;
     int n = total < max ? total : max;
     /* en yeni once */
@@ -579,7 +609,7 @@ int sn_get_log(char lines[][256], int max) {
         if (idx < 0) idx += SN_MAX_LOG;
         snprintf(lines[i], 256, "%s", g_log[idx]);
     }
-    if (g_lock_ready) platform_mutex_unlock(&g_lock);
+    if (g_log_lock_ready) platform_mutex_unlock(&g_log_lock);
     return n;
 }
 
@@ -858,8 +888,9 @@ static void *orchestrator_main(void *arg) {
         { SN_PH_FINGERPRINT, sn_fingerprint_target, 1, 1 },
         { SN_PH_FIRMWARE,    NULL,                 0, 1 },
         { SN_PH_PROTOCOL,    sn_protocol_run,      1, 1 },
-        { SN_PH_FUZZ,        sn_fuzz_run,          g_cfg.fuzz_enabled, 1 },
-        { SN_PH_CLOUD,       sn_cloud_run,         g_cfg.cloud_enabled, 1 },
+        /* Alan sirasi: {phase, run_target, needs_target, enabled}. */
+        { SN_PH_FUZZ,        sn_fuzz_run,          1, g_cfg.fuzz_enabled },
+        { SN_PH_CLOUD,       sn_cloud_run,         1, g_cfg.cloud_enabled },
         { SN_PH_PIVOT,       NULL,                 1, 1 },
         { SN_PH_EXPLOIT,     sn_exploit_decide,    1, 1 },
     };

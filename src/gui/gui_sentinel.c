@@ -69,6 +69,8 @@ static float    g_sn_watch_scroll = 0.0f;
 /* Motor alt sekmesi */
 static int   g_sn_aggr = 2;
 static int   g_sn_pivot = 0;
+static int   g_sn_fuzz = 1;
+static int   g_sn_cloud = 1;
 static char  g_sn_fw_path[SN_PATH_LEN] = {0};
 static char  g_sn_window[32] = {0};
 static int   g_sn_fw_edit = 0;
@@ -877,6 +879,8 @@ static int sn_find_cmp(const void *a, const void *b) {
 static void sn_engine_apply_settings(void) {
   sn_set_aggressiveness(g_sn_aggr);
   sn_set_pivot_enabled(g_sn_pivot);
+  sn_set_fuzz_enabled(g_sn_fuzz);
+  sn_set_cloud_enabled(g_sn_cloud);
   sn_set_firmware_image(g_sn_fw_path);
   if (sn_set_window(g_sn_window) != 0)
     snprintf(g_sn_engine_msg, sizeof(g_sn_engine_msg),
@@ -961,6 +965,20 @@ static void sn_draw_engine(int W, int py, int panel_h) {
   y += 20;
   DrawTextC("Pivot etkilesimlidir - yalnizca yetkili testte acin.", x, y, 8, COLOR_RED);
   y += 18;
+
+  /* Fuzz / cloud (faz5-6): yalnizca yetkili testte, varsayilan acik. */
+  int half = (cw - 8) / 2;
+  DrawTextC("Fuzz (faz5)", x, y, 9, COLOR_TEXT_SEC);
+  Rectangle zb = {(float)(x + half - 44), (float)(y - 3), 44, 18};
+  if (draw_cam_btn(zb, g_sn_fuzz ? "AÇIK" : "KAPALI",
+                   g_sn_fuzz ? COLOR_GREEN : COLOR_TEXT_DIM, 1))
+    g_sn_fuzz = !g_sn_fuzz;
+  DrawTextC("Cloud (faz6)", x + half + 8, y, 9, COLOR_TEXT_SEC);
+  Rectangle cb = {(float)(x + cw - 44), (float)(y - 3), 44, 18};
+  if (draw_cam_btn(cb, g_sn_cloud ? "AÇIK" : "KAPALI",
+                   g_sn_cloud ? COLOR_GREEN : COLOR_TEXT_DIM, 1))
+    g_sn_cloud = !g_sn_cloud;
+  y += 24;
 
   DrawTextC("Firmware imaji (yerel yol)", x, y, 9, COLOR_TEXT_SEC);
   y += 12;

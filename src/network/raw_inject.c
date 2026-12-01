@@ -244,7 +244,7 @@ void raw_inject_close(RawInject *ri) {
 
 /* YEREL enjeksiyon: AF_INET SOCK_RAW + IP_HDRINCL. Hedef IP yerel oldugunda
  * cekirdek datagrami loopback'e teslim eder -> kendi makinemizin trafigi
- * (DNS sinkhole / TCP RST) gercekten karartilabilir. */
+ * (DNS sinkhole / TCP RST) gercekten bloklanabilir. */
 int raw_inject_send_ip(RawInject *ri, const char *src_ip, const char *dst_ip,
                        unsigned char proto,
                        const unsigned char *payload, int payload_len) {

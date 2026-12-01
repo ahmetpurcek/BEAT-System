@@ -28,15 +28,15 @@ The user interface is in Turkish. UI labels are quoted in this document exactly 
 
 ## 1. Overview
 
-BEAT is not a collection of unrelated scripts. The same `PacketRecord` produced by the capture layer feeds the packet viewer, the IDS and the site-blocking engine. Device discovery feeds the watchlist, which in turn bounds what the IDS and the capture session will process.
+BEAT is not a collection of unrelated scripts. The same `PacketRecord` produced by the capture layer feeds the packet viewer, the IDS and the Decider engine. Device discovery feeds the watchlist, which in turn bounds what the IDS and the capture session will process.
 
 | Stage | Engine | Result |
 |---|---|---|
 | 1. Discovery | `arp_scanner` | Devices on the local segment, with vendor/hostname and device class |
-| 2. Scope | `gui_scope` → `ids_scope_set()` / `site_block_set_scope()` | Watchlist (`İZLEME LİSTESİ`) used by capture and IDS |
+| 2. Scope | `gui_scope` → `ids_scope_set()` / `decider_set_scope()` | Watchlist (`İZLEME LİSTESİ`) used by capture and IDS |
 | 3. Visibility | `network_monitor` + `filter_engine` | Dissected packets, PDU/hex view, display filter, `.pcap` export |
 | 4. Detection | `network_ids` | Signature and behavioural alerts with severity, score, confidence and evidence bits |
-| 5. Response | `arp_block`, `site_block` + `raw_inject` | ARP black-hole, DNS sinkhole / TCP RST / ICMP, iptables `BEAT_SB` |
+| 5. Response | `arp_block`, `decider` + `raw_inject` | ARP black-hole, DNS sinkhole / TCP RST / ICMP, iptables `BEAT_SB` |
 
 A separate camera line runs beside the IDS pipeline:
 
@@ -44,7 +44,7 @@ A separate camera line runs beside the IDS pipeline:
 arp_scanner ──► İZLEME LİSTESİ (scope) ──► network_monitor ──► filter_engine ──► Paket İzleme
                                               │
                                               ├──► network_ids ──► Alarm Merkezi / headless JSONL
-                                              └──► site_block ──► raw_inject + iptables BEAT_SB
+                                              └──► decider ──► raw_inject + iptables BEAT_SB
 
 arp_block ──► KES / AÇ (per device, raw ARP)
 
@@ -61,7 +61,7 @@ The watchlist is the IDS scope boundary. Its behaviour is not identical on every
 |---|---|
 | Live capture / IDS | `AĞI İZLE` refuses to start with an empty list. With an empty list the IDS processes nothing (`ids_scope_allows()` returns false). |
 | Per-device capture | The `İZLE` button on a device row starts a capture session for that device even if it is not in the list. |
-| Site blocking | The GUI mirrors the watchlist into the site-block scope. An empty scope means "all observed devices". |
+| Decider | The GUI mirrors the watchlist into the Decider scope. An empty scope means "all observed devices". |
 | ARP black-hole | Independent; triggered per device with `KES` / `AÇ`. |
 | Port scanner | Independent; target is selected manually. |
 | Camera line | Independent; it does not read the watchlist. |
@@ -82,14 +82,14 @@ Without that position, the reactive DNS/RST/ICMP engines cannot see the victim's
 | Area | What is available |
 |---|---|
 | **Device discovery** | Raw ARP sweep combined with `/proc/net/arp` and `ip neigh`; hostname/vendor lookup; device classification (router, computer, phone, IoT); automatic background scan every 15 s |
-| **Watchlist** | `İZLEME LİSTESİ` panel; `TÜMÜNÜ EKLE`, per-device add/remove; drives IDS scope and mirrors into site blocking |
+| **Watchlist** | `İZLEME LİSTESİ` panel; `TÜMÜNÜ EKLE`, per-device add/remove; drives IDS scope and mirrors into Decider |
 | **Live capture** | `libpcap` capture with a limited `procfs` fallback when permissions are missing; L2–L7 dissection; DNS qname, TLS SNI, HTTP `Host` and QUIC SNI written to `app_domain` |
 | **Packet viewer** | Live packet list, Wireshark-style display filter, PDU layer tree, frame hex dump, own-ARP hiding, `.pcap` recording to `/tmp/beat_system.pcap` |
 | **Display filter** | Subset of Wireshark syntax, e.g. `ip.addr == 192.168.1.10 && tcp.port == 443`, `dns`, `info contains GET` |
 | **IDS** | 20 payload signatures plus stateful behavioural detectors: ARP spoof/MITM, fast and slow port scans, SSH brute force, floods, DNS tunnel/DGA, malware/exploit indicators. Alerts carry severity, score, confidence and evidence bits; duplicate alerts are suppressed |
 | **ARP black-hole** | Two-way forged ARP replies cut a device's path to the gateway (`KES`); correct replies restore it (`AÇ`). This is not a MITM and does not forward traffic |
-| **Site blocking** | Per `(device IP, domain)` rules with exact, subdomain, `*.domain`, glob and `*` forms; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `BEAT_SB` chain in `FORWARD`, `INPUT` and `OUTPUT` |
-| **Site observations** | `ZIYARETLER` ledger shows which device contacted which domain, hit count, last-seen time and whether an active rule matches |
+| **Decider** | Per `(device IP, domain)` rules with exact, subdomain, `*.domain`, glob and `*` forms; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `BEAT_SB` chain in `FORWARD`, `INPUT` and `OUTPUT` |
+| **Site observations** | `HISTORY` ledger shows which device contacted which domain, hit count, last-seen time and whether an active rule matches |
 | **QUIC SNI** | OpenSSL-based SNI extraction from QUIC Initial packets (UDP/443), used by the dissector and by site rules |
 | **Port scanner** | Target from the discovered device list; `Top Portlar`, `1 - 1024`, `1 - 10000` and `Tam (65535)` ranges; TCP connect scans from the GUI; results show open/filtered, service, product/version, vulnerability count (expandable), TLS badge and RTT |
 | **Headless IDS** | GUI-less IDS with stdout output, JSONL export, duration limit and FP-suppression counters (SIEM / FP measurement) |
@@ -260,7 +260,7 @@ On the verified host, configure prints (abridged):
 -- Found OpenGL: /usr/lib/x86_64-linux-gnu/libOpenGL.so
 -- Found X11: /usr/include
 -- ffmpeg bulundu: /usr/bin/ffmpeg (canli izleme / kayit / snapshot)
--- iptables bulundu: /usr/sbin/iptables (site karartma BEAT_SB zinciri)
+-- iptables bulundu: /usr/sbin/iptables (Decider BEAT_SB zinciri)
 -- ip bulundu: /usr/sbin/ip (ip route / ip neigh)
 -- Platform: Linux
 -- Derleyici: /usr/bin/cc
@@ -350,7 +350,7 @@ The full feature set needs root:
 |---|---|---|
 | Live capture | Yes (unless `CAP_NET_RAW` is granted) | `AF_PACKET` / libpcap |
 | ARP black-hole | Yes | Raw ARP frame injection |
-| Site blocking | Yes | Raw injection + `iptables` |
+| Decider | Yes | Raw injection + `iptables` |
 | Camera discovery | No | TCP/RTSP/HTTP/ONVIF/SSDP/mDNS; ARP phase uses a UDP knock and the neighbour table |
 | Port scanner (GUI) | No | TCP connect |
 | Camera live view | No | `ffmpeg` subprocess |
@@ -498,9 +498,9 @@ The application has six top-level tabs.
 
 The GUI launches TCP connect scans. The scanner core contains additional raw scan modes, but they are not exposed by the current interface (see [Limits](#10-limits-and-operational-notes)).
 
-### 7.5 Site Karartma
+### 7.5 Decider
 
-- Two views: `KARARTMA` (rules) and `ZIYARETLER` (`ZIYARET EDILEN SITELER`).
+- Two views: `BLOCKLIST` (rules) and `HISTORY` (visited sites).
 - `Mod:` `DNS`, `RST` or `Ikisi`; `Sinkhole:` address field; global `ACIK` toggle.
 - Rules are per device IP and domain, including `*`, `*.example.com` and glob forms.
 - `ENGELI AC` removes a rule and its kernel drops.
@@ -581,7 +581,7 @@ BEAT-System/
 │   ├── gui.h
 │   ├── core/{platform.h,utils.h}
 │   ├── network/{arp_scanner,arp_block,network_monitor,network_ids,
-│   │            filter_engine,raw_inject,quic_sni,site_block}.h
+│   │            filter_engine,raw_inject,quic_sni,decider}.h
 │   ├── portscan/port_scanner.h
 │   └── sentinel/{sentinel,sentinel_net,sentinel_discovery,
 │                 sentinel_vuln,sentinel_access,sentinel_video}.h
@@ -589,10 +589,10 @@ BEAT-System/
     ├── main.c
     ├── core/{platform.c,utils.c}
     ├── gui/{gui_app,gui_dashboard,gui_alarms,gui_packets,gui_portscan,
-    │        gui_siteblock,gui_sentinel,gui_scope,gui_widgets}.c
+    │        gui_decider,gui_sentinel,gui_scope,gui_widgets}.c
     ├── gui/gui_internal.h
     ├── network/{arp_scanner,arp_block,network_monitor,network_ids,
-    │            filter_engine,raw_inject,quic_sni,site_block}.c
+    │            filter_engine,raw_inject,quic_sni,decider}.c
     ├── portscan/port_scanner.c
     └── sentinel/{sentinel_net,sentinel_discovery,sentinel_vuln,
                   sentinel_access,sentinel_video,sentinel_fw}.c
@@ -610,7 +610,7 @@ Module dependency map (direct, file-level):
 | `network/network_ids.c` | Signatures, flow/host state, scoring | network_monitor, platform |
 | `network/raw_inject.c` | Raw Ethernet/IP/UDP/TCP/ICMP frames | platform |
 | `network/arp_block.c` | ARP black-hole | raw_inject, platform |
-| `network/site_block.c` | Rules, injection, iptables, observations | network_monitor, raw_inject, platform |
+| `network/decider.c` | Rules, injection, iptables, observations | network_monitor, raw_inject, platform |
 | `portscan/port_scanner.c` | Port/service/version probes | platform, utils |
 | `gui/gui_*.c` | Rendering and UI actions | gui_widgets, gui_internal, all engines |
 | `sentinel/sentinel_discovery.c` | Camera discovery and exclusion | sentinel_net, platform |
@@ -626,12 +626,12 @@ The file-level dependency map was cross-checked against the generated repository
 ## 10. Limits and operational notes
 
 - **GUI port scanner is connect-only.** `port_scanner.c` contains raw scan modes, but the current GUI always calls the TCP connect path. Do not expect SYN/FIN/Xmas/UDP/idle scans from the interface.
-- **Site blocking needs an in-path position.** Without the ARP spoof/MITM started by `İZLE` or `AĞI İZLE`, only the local host's own traffic can be enforced through `INPUT`/`OUTPUT`.
+- **Decider needs an in-path position.** Without the ARP spoof/MITM started by `İZLE` or `AĞI İZLE`, only the local host's own traffic can be enforced through `INPUT`/`OUTPUT`.
 - **ARP black-hole is not a MITM.** It does not forward traffic; it only poisons ARP entries. Removal restores connectivity, and ARP entries also age out on their own.
 - **IDS needs a non-empty watchlist.** This applies to both GUI and headless mode. Empty scope means zero processed packets.
 - **Camera view requires ffmpeg and an access result.** The watch grid offers live view and snapshot only; recording code exists in the video module but is not exposed by the current UI. Decode is software-only in the GUI. Camera success depends on vendor, firmware, hardening, credentials and network segmentation.
 - **Firmware analysis is not decryption.** Encrypted/high-entropy images are reported as encrypted; the tool does not break encryption.
-- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, ARP black-hole, site blocking and iptables are unavailable.
+- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, ARP black-hole, Decider and iptables are unavailable.
 - **No automated test suite.** Build and runtime verification are manual (sections 5.3 and 6.4).
 - **Warnings are expected.** The current GCC build emits warnings but is not built with `-Werror`.
 

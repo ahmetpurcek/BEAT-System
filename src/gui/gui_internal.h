@@ -16,7 +16,7 @@
 #include "arp_block.h"
 #include "platform.h"
 #include "port_scanner.h"
-#include "site_block.h"
+#include "decider.h"
 #include "utils.h"
 #include "sentinel_discovery.h"
 #include "sentinel_access.h"
@@ -101,8 +101,8 @@ void capture_stop_all(void);
 void capture_start_all(void);
 void capture_start_for(const char *ip);
 void draw_panel_security(int W, int H);
-void sbui_job_shutdown(void);
-void draw_panel_site_block(int W, int H);
+void dui_job_shutdown(void);
+void draw_panel_decider(int W, int H);
 void draw_panel_packets(int W, int H);
 void draw_panel_ports(int W, int H);
 void gui_portscan_cleanup(void);

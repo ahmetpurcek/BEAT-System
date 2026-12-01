@@ -35,7 +35,7 @@ set(SOURCES
     src/gui/gui_portscan.c
     src/gui/gui_scope.c
     src/gui/gui_sentinel.c
-    src/gui/gui_siteblock.c
+    src/gui/gui_decider.c
     src/gui/gui_widgets.c
 
     # core
@@ -50,7 +50,8 @@ set(SOURCES
     src/network/quic_sni.c
     src/network/network_ids.c
     src/network/raw_inject.c
-    src/network/site_block.c
+    src/network/decider.c
+    src/network/decider_ratelimit.c
 
     # portscan
     src/portscan/port_scanner.c
@@ -157,9 +158,9 @@ endif()
 
 find_program(IPTABLES_BIN iptables)
 if(IPTABLES_BIN)
-    message(STATUS "iptables bulundu: ${IPTABLES_BIN} (site karartma BEAT_SB zinciri)")
+    message(STATUS "iptables bulundu: ${IPTABLES_BIN} (Decider BEAT_SB zinciri)")
 else()
-    message(STATUS "iptables yok: DNS/RST karartma calisir; cekirdek DROP katmani devre disi")
+    message(STATUS "iptables yok: DNS/RST bloklama calisir; cekirdek DROP katmani devre disi")
 endif()
 
 find_program(IP_BIN ip)

@@ -1,7 +1,7 @@
 /*
  * quic_sni.h — QUIC Initial paketinden istemci TLS SNI cikarimi.
  *
- * Site karartma motoru, UDP/443 trafiginde (HTTP/3) hangi siteye
+ * Decider motoru, UDP/443 trafiginde (HTTP/3) hangi siteye
  * gidildigini gormek icin QUIC Initial paketini cozer: RFC 9001 geregi
  * Initial paketler, DCID turevli sabit tuz ile sifrelenir; bu yuzden
  * anahtar/IV/HP degerleri elle turetilebilir.

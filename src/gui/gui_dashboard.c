@@ -114,7 +114,7 @@ void draw_tabs(int W) {
   DrawRectangle(0, y + 31, W, 1, ui_alpha(COLOR_BORDER, 120));
 
   const char *labels[] = {"Kontrol Paneli", "Alarm Merkezi", "Paket İzleme",
-                            "Port Tarayıcı", "Site Karartma", "SENTINEL"};
+                            "Port Tarayıcı", "Decider", "SENTINEL"};
   int tx = 12;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     int tw = MeasureText(labels[i], 13) + 30;

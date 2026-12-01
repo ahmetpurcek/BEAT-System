@@ -109,7 +109,7 @@ void gui_init(int width, int height) {
 
 void gui_cleanup(void) {
   gui_portscan_cleanup();
-  sbui_job_shutdown();
+  dui_job_shutdown();
   gui_camera_cleanup();
   if (g_custom_font.texture.id > 0)
     UnloadFont(g_custom_font);
@@ -221,8 +221,8 @@ void gui_draw(void) {
   case TAB_PORTS:
     draw_panel_ports(V_WIDTH, V_HEIGHT);
     break;
-  case TAB_SITE_BLOCK:
-    draw_panel_site_block(V_WIDTH, V_HEIGHT);
+  case TAB_DECIDER:
+    draw_panel_decider(V_WIDTH, V_HEIGHT);
     break;
   case TAB_SENTINEL:
     draw_panel_sentinel(V_WIDTH, V_HEIGHT);

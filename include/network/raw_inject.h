@@ -1,7 +1,7 @@
 /*
  * raw_inject.h — Keyfi Ethernet/IPv4/UDP/TCP kare enjeksiyonu.
  *
- * Site karartma motoru (site_block.c) DNS sinkhole yanitini ve TCP RST
+ * Decider motoru (decider.c) DNS sinkhole yanitini ve TCP RST
  * paketlerini bu arayuz uzerinden aga birakir. AF_PACKET ham soketi kullanilir.
  *
  * Checksum'lar (IPv4 basligi + TCP/UDP pseudo-header) otomatik hesaplanir.
@@ -67,7 +67,7 @@ int  raw_inject_ip(RawInject *ri,
 /* YEREL (loopback'e teslim) enjeksiyon: Ethernet cercevesi YOK.
  * AF_INET SOCK_RAW + IP_HDRINCL ile IP datagramini gonderir. Hedef IP yerel
  * makinenin kendi adresi oldugunda cekirdek paketi loopback'e teslim eder;
- * boylece BEAT-System'in calistigi makinenin KENDI trafigi karartilabilir
+ * boylece BEAT-System'in calistigi makinenin KENDI trafigi bloklanabilir
  * (managed-mode tek-makine senaryosu: DNS sinkhole / TCP RST). */
 int  raw_inject_send_ip(RawInject *ri,
                         const char *src_ip, const char *dst_ip,

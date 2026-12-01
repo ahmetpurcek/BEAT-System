@@ -100,16 +100,16 @@ void ids_rebuild_alert_view(void) {
 void mon_list_sync_scope(void) {
   if (g_mon_count <= 0) {
     ids_scope_clear();
-    /* Site karartma: bos izleme listesi = tum ag gozlenir (KURAL yoksa
-     * yine de hicbir trafik karartilmaz; yalnizca gozlem toplanir). */
-    site_block_clear_scope();
+    /* Decider: bos izleme listesi = tum ag gozlenir (KURAL yoksa
+     * yine de hicbir trafik bloklanmaz; yalnizca gozlem toplanir). */
+    decider_clear_scope();
   } else {
     const char *ips[IDS_SCOPE_MAX];
     int n = 0;
     for (int i = 0; i < g_mon_count && n < IDS_SCOPE_MAX; i++)
       ips[n++] = g_mon_ips[i];
     ids_scope_set(ips, n);
-    site_block_set_scope(ips, n);
+    decider_set_scope(ips, n);
   }
   ids_rebuild_alert_view();
 }

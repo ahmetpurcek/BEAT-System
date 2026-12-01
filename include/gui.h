@@ -4,7 +4,7 @@
  * BEAT System arayuzu:
  *  - Koyu gri zemin, siyah paneller, kirmizi ve koyu sari aksan
  *  - Sekmeler: Kontrol Paneli / Alarm Merkezi / Paket Izleme /
- *    Port Tarayici / Site Karartma / SENTINEL
+ *    Port Tarayici / Decider / SENTINEL
  *  - Tum backend yuzeyi cizilir: ag taramasi, IDS alarmlari,
  *    paket yakalama (Wireshark-tarzi PDU + hex), port taramasi + CVE.
  */
@@ -56,7 +56,7 @@ typedef enum {
     TAB_SECURITY,
     TAB_PACKETS,    /* Paket Izleme */
     TAB_PORTS,      /* Port Tarayici */
-    TAB_SITE_BLOCK, /* Site Karartma (ust seviye sekme) */
+    TAB_DECIDER, /* Decider (ust seviye sekme) */
     TAB_SENTINEL,   /* SENTINEL v2 — otonom kamera istismar hatti */
     TAB_COUNT
 } GuiTab;

@@ -10,9 +10,9 @@
 #define MAX_RAW_SIZE    512
 #define MAX_LAYERS      10
 
-/* ===== Site Karartma (per-IP per-site bloklama) için yapısal alanlar =====
+/* ===== Decider (per-IP per-site bloklama) için yapısal alanlar =====
  * Uygulama katmanında görülen alan adı (domain) bu alanlarda YAPISAL olarak
- * taşınır; böylece hem GUI listeleri hem de site_block motoru tek bir
+ * taşınır; böylece hem GUI listeleri hem de decider motoru tek bir
  * kaynaktan beslenir. (Eskiden yalnızca info string'ine gömülüyordu.) */
 #define MAX_DOMAIN_LEN  160   /* normalize edilmiş alan adı (küçük harf) */
 #define DNS_MSG_MAX     320   /* ham DNS başlığı + soru bölümü (sinkhole yanıtı) */
@@ -68,7 +68,7 @@ typedef struct {
     unsigned char raw_data[MAX_RAW_SIZE];
     int raw_len;
 
-    /* ---- Yapısal uygulama katmanı alan adı (site_block) ---- */
+    /* ---- Yapısal uygulama katmanı alan adı (decider) ---- */
     char          app_domain[MAX_DOMAIN_LEN]; /* küçük harf, son nokta kırpılmış */
     unsigned char domain_kind;                /* DOMAIN_KIND_* */
 

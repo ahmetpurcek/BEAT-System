@@ -1,8 +1,8 @@
 /*
- * decider_ratelimit.c — Decider per-IP bant genisligi sinirlama.
+ * arbiter_ratelimit.c — Arbiter per-IP bant genisligi sinirlama.
  *
  * TEK YOL: tc/HTB + iptables mangle MARK. Userspace token-bucket yok,
- * sessiz fallback yok. Komutlar decider.c'deki tek yurutme yolundan
+ * sessiz fallback yok. Komutlar arbiter.c'deki tek yurutme yolundan
  * (dc_exec: fork + execv, kabuk yok) gecer.
  *
  * Kurulan yapi (LAN arayuzu = <if>):
@@ -25,7 +25,7 @@
  *   ifb0 secimi: tc ingress qdisc'i yalnizca police/drop yapabilir, HTB ile
  *   gercek sekillendirme yapamaz. Bu yuzden yukleme yonu ifb0'a yonlendirilip
  *   oradaki HTB class'i ile sinirlanir. ifb0 modulu/cihazi yoksa olusturulur;
- *   basarisiz olursa islem TAMAMEN geri alinir ve DEC_RL_ERR_IFB doner
+ *   basarisiz olursa islem TAMAMEN geri alinir ve ARB_RL_ERR_IFB doner
  *   (kismi uygulama birakilmaz).
  *
  * Kaldirma: mark kurallari, filtreler ve class'lar tek tek silinir. Sonuc
@@ -38,9 +38,9 @@
  * Kilit altinda canli bir kayit memset ile sifirlanmaz; yalnizca yeni
  * ayrilan slot sifirlanir.
  */
-#include "decider.h"
-#include "decider_ratelimit.h"
-#include "decider_internal.h"
+#include "arbiter.h"
+#include "arbiter_ratelimit.h"
+#include "arbiter_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,15 +50,15 @@
 #include <limits.h>
 #include <arpa/inet.h>
 
-#define RL_TAG "[DECIDER][RL]"
+#define RL_TAG "[ARBITER][RL]"
 
-/* tc class minor = mark'in alt 16 biti: 1..DEC_RL_MAX */
-#define DEC_RL_MARK_BASE 0xDEC00000u
-#define DEC_RL_IFB       "ifb0"
-#define DEC_RL_IFB_QDISC "2:"
-#define DEC_RL_LAN_QDISC "1:"
+/* tc class minor = mark'in alt 16 biti: 1..ARB_RL_MAX */
+#define ARB_RL_MARK_BASE 0xAB000000u
+#define ARB_RL_IFB       "ifb0"
+#define ARB_RL_IFB_QDISC "2:"
+#define ARB_RL_LAN_QDISC "1:"
 
-static DeciderRateLimitRule dc_rl[DEC_RL_MAX];
+static ArbiterRateLimitRule dc_rl[ARB_RL_MAX];
 static int dc_rl_count = 0;
 static platform_mutex_t dc_rl_lock;
 static platform_mutex_t dc_rl_boot = PTHREAD_MUTEX_INITIALIZER;
@@ -118,7 +118,7 @@ static int dc_rl_tool(const char *name, char *out, size_t outsz) {
     return -1;
 }
 
-/* tc bulunamazsa NULL: cagiran taraf DEC_RL_ERR_TC dondurur (sessiz yutma yok). */
+/* tc bulunamazsa NULL: cagiran taraf ARB_RL_ERR_TC dondurur (sessiz yutma yok). */
 static const char *dc_rl_tc(void) {
     if (dc_tc_state == 0) {
         if (dc_rl_tool("tc", dc_tc_path, sizeof(dc_tc_path)) == 0) {
@@ -251,15 +251,15 @@ static int dc_rl_ensure_ifb(const char *tc, const char *iface) {
     }
 
     char out[2048];
-    char *show_ifb[] = {(char *)iptool, "link", "show", (char *)DEC_RL_IFB, NULL};
+    char *show_ifb[] = {(char *)iptool, "link", "show", (char *)ARB_RL_IFB, NULL};
     if (dc_exec_out(show_ifb, out, sizeof(out)) != 0) {
-        char *add[] = {(char *)iptool, "link", "add", (char *)DEC_RL_IFB,
+        char *add[] = {(char *)iptool, "link", "add", (char *)ARB_RL_IFB,
                        "type", "ifb", NULL};
         if (dc_exec(add) != 0) return -1;
         dc_rl_own_ifb_dev = 1;
     }
     {
-        char *up[] = {(char *)iptool, "link", "set", (char *)DEC_RL_IFB, "up", NULL};
+        char *up[] = {(char *)iptool, "link", "set", (char *)ARB_RL_IFB, "up", NULL};
         if (dc_exec(up) != 0) return -1;
     }
 
@@ -280,16 +280,16 @@ static int dc_rl_ensure_ifb(const char *tc, const char *iface) {
     dc_tc_cmd(tc, "filter", "del", iface, "parent", "ffff:", "pref", "1", NULL);
     if (dc_tc_cmd(tc, "filter", "add", iface, "parent", "ffff:", "pref", "1",
                   "protocol", "all", "u32", "match", "u32", "0", "0",
-                  "action", "mirred", "egress", "redirect", "dev", DEC_RL_IFB,
+                  "action", "mirred", "egress", "redirect", "dev", ARB_RL_IFB,
                   NULL) != 0)
         return -1;
     dc_rl_have_redirect = 1;
 
     /* ifb0 kok htb (yoksa) */
-    char *show2[] = {(char *)tc, "qdisc", "show", "dev", (char *)DEC_RL_IFB, NULL};
+    char *show2[] = {(char *)tc, "qdisc", "show", "dev", (char *)ARB_RL_IFB, NULL};
     if (dc_exec_out(show2, out, sizeof(out)) != 0) return -1;
     if (!strstr(out, "htb 2:")) {
-        if (dc_tc_cmd(tc, "qdisc", "add", DEC_RL_IFB, "root", "handle", "2:",
+        if (dc_tc_cmd(tc, "qdisc", "add", ARB_RL_IFB, "root", "handle", "2:",
                       "htb", NULL) != 0)
             return -1;
         dc_rl_own_ifb_root = 1;
@@ -310,7 +310,7 @@ static void dc_rl_teardown(void) {
         dc_rl_have_redirect = 0;
     }
     if (tc && dc_rl_own_ifb_root) {
-        dc_tc_cmd(tc, "qdisc", "del", DEC_RL_IFB, "root", NULL);
+        dc_tc_cmd(tc, "qdisc", "del", ARB_RL_IFB, "root", NULL);
         dc_rl_own_ifb_root = 0;
     }
     if (tc && have_iface && dc_rl_own_ingress) {
@@ -320,9 +320,9 @@ static void dc_rl_teardown(void) {
     if (dc_rl_own_ifb_dev) {
         const char *iptool = dc_rl_ip_tool();
         if (iptool) {
-            char *down[] = {(char *)iptool, "link", "set", (char *)DEC_RL_IFB,
+            char *down[] = {(char *)iptool, "link", "set", (char *)ARB_RL_IFB,
                             "down", NULL};
-            char *del[]  = {(char *)iptool, "link", "del", (char *)DEC_RL_IFB, NULL};
+            char *del[]  = {(char *)iptool, "link", "del", (char *)ARB_RL_IFB, NULL};
             dc_exec(down);
             dc_exec(del);
         }
@@ -340,7 +340,7 @@ static void dc_rl_teardown(void) {
  * ================================================================== */
 
 static int dc_rl_kernel_apply(const char *tc, const char *ipt,
-                              const char *iface, DeciderRateLimitRule *r) {
+                              const char *iface, ArbiterRateLimitRule *r) {
     unsigned slot = r->mark & 0xFFFFu;
     char cls_lan[32], cls_ifb[32], rate[32], mstr[16];
 
@@ -349,54 +349,54 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
     snprintf(cls_ifb, sizeof(cls_ifb), "2:%u", slot);
 
     /* --- Indirme: LAN kok htb + class + fw filtresi + mangle mark --- */
-    if (dc_rl_ensure_root(tc, iface) != 0) return DEC_RL_ERR_TC;
+    if (dc_rl_ensure_root(tc, iface) != 0) return ARB_RL_ERR_TC;
 
     snprintf(rate, sizeof(rate), "%dkbit", r->down_kbps);
     if (dc_tc_cmd(tc, "class", "replace", iface, "parent", "1:",
                   "classid", cls_lan, "htb", "rate", rate, "ceil", rate,
                   NULL) != 0)
-        return DEC_RL_ERR_TC;
+        return ARB_RL_ERR_TC;
 
     if (dc_ipt_mark_set(ipt, "POSTROUTING", "-o", iface, "-d", r->target_ip,
                         r->mark) != 0)
-        return DEC_RL_ERR_IPTABLES;
+        return ARB_RL_ERR_IPTABLES;
 
     dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "handle", mstr,
               "fw", NULL);
     if (dc_tc_cmd(tc, "filter", "add", iface, "parent", "1:", "protocol",
                   "all", "handle", mstr, "fw", "flowid", cls_lan, NULL) != 0)
-        return DEC_RL_ERR_TC;
+        return ARB_RL_ERR_TC;
     r->down_eff_kbps = r->down_kbps;
 
     /* --- Yukleme (istenmisse): ifb0 hatti --- */
     if (r->up_kbps > 0) {
-        if (dc_rl_ensure_ifb(tc, iface) != 0) return DEC_RL_ERR_IFB;
+        if (dc_rl_ensure_ifb(tc, iface) != 0) return ARB_RL_ERR_IFB;
 
         snprintf(rate, sizeof(rate), "%dkbit", r->up_kbps);
-        if (dc_tc_cmd(tc, "class", "replace", DEC_RL_IFB, "parent", "2:",
+        if (dc_tc_cmd(tc, "class", "replace", ARB_RL_IFB, "parent", "2:",
                       "classid", cls_ifb, "htb", "rate", rate, "ceil", rate,
                       NULL) != 0)
-            return DEC_RL_ERR_IFB;
+            return ARB_RL_ERR_IFB;
 
         if (dc_ipt_mark_set(ipt, "PREROUTING", "-i", iface, "-s",
                             r->target_ip, r->mark) != 0)
-            return DEC_RL_ERR_IPTABLES;
+            return ARB_RL_ERR_IPTABLES;
 
-        dc_tc_cmd(tc, "filter", "del", DEC_RL_IFB, "parent", "2:", "handle",
+        dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "handle",
                   mstr, "fw", NULL);
-        if (dc_tc_cmd(tc, "filter", "add", DEC_RL_IFB, "parent", "2:",
+        if (dc_tc_cmd(tc, "filter", "add", ARB_RL_IFB, "parent", "2:",
                       "protocol", "all", "handle", mstr, "fw", "flowid",
                       cls_ifb, NULL) != 0)
-            return DEC_RL_ERR_IFB;
+            return ARB_RL_ERR_IFB;
         r->up_eff_kbps = r->up_kbps;
     }
-    return DEC_RL_OK;
+    return ARB_RL_OK;
 }
 
 /* Kaydin cekirdek tarafini tamamen sok. iface NULL ise iptables adimi atlanir
  * (arayuz kaybolduysa en azindan tc tarafi temizlenir). */
 static void dc_rl_kernel_clear(const char *tc, const char *ipt,
-                               const char *iface, DeciderRateLimitRule *r) {
+                               const char *iface, ArbiterRateLimitRule *r) {
     if (!r->mark) {
         r->applied = 0;
         r->down_eff_kbps = 0;
@@ -424,9 +424,9 @@ static void dc_rl_kernel_clear(const char *tc, const char *ipt,
         dc_tc_cmd(tc, "class", "del", iface, "parent", "1:", "classid",
                   cls_lan, NULL);
         if (r->up_kbps > 0) {
-            dc_tc_cmd(tc, "filter", "del", DEC_RL_IFB, "parent", "2:",
+            dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:",
                       "handle", mstr, "fw", NULL);
-            dc_tc_cmd(tc, "class", "del", DEC_RL_IFB, "parent", "2:",
+            dc_tc_cmd(tc, "class", "del", ARB_RL_IFB, "parent", "2:",
                       "classid", cls_ifb, NULL);
         }
     }
@@ -447,9 +447,9 @@ static int dc_rl_find_locked(const char *ip) {
     return -1;
 }
 
-/* Kullanilmayan en kucuk class minor'ini bul (1..DEC_RL_MAX). */
+/* Kullanilmayan en kucuk class minor'ini bul (1..ARB_RL_MAX). */
 static unsigned dc_rl_alloc_slot_locked(void) {
-    for (unsigned s = 1; s <= (unsigned)DEC_RL_MAX; s++) {
+    for (unsigned s = 1; s <= (unsigned)ARB_RL_MAX; s++) {
         int used = 0;
         for (int i = 0; i < dc_rl_count; i++) {
             if ((dc_rl[i].mark & 0xFFFFu) == s) { used = 1; break; }
@@ -479,7 +479,7 @@ static int dc_rl_valid_ip(const char *ip) {
  *   Yasam dongusu
  * ================================================================== */
 
-void decider_ratelimit_init(void) {
+void arbiter_ratelimit_init(void) {
     platform_mutex_lock(&dc_rl_boot);
     if (!dc_rl_inited) {
         memset(dc_rl, 0, sizeof(dc_rl));   /* tablo henuz kimseye acik degil */
@@ -490,7 +490,7 @@ void decider_ratelimit_init(void) {
     platform_mutex_unlock(&dc_rl_boot);
 }
 
-void decider_ratelimit_cleanup(void) {
+void arbiter_ratelimit_cleanup(void) {
     if (!dc_rl_inited) return;
 
     char iface[64] = {0};
@@ -510,15 +510,15 @@ void decider_ratelimit_cleanup(void) {
  *   Public API
  * ================================================================== */
 
-int decider_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
-    decider_ratelimit_init();
-    if (!dc_rl_valid_ip(ip)) return DEC_RL_ERR_ARGS;
-    if (down_kbps < 0 || up_kbps < 0) return DEC_RL_ERR_ARGS;
-    if (down_kbps > DEC_RL_MAX_KBPS || up_kbps > DEC_RL_MAX_KBPS)
-        return DEC_RL_ERR_ARGS;
+int arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
+    arbiter_ratelimit_init();
+    if (!dc_rl_valid_ip(ip)) return ARB_RL_ERR_ARGS;
+    if (down_kbps < 0 || up_kbps < 0) return ARB_RL_ERR_ARGS;
+    if (down_kbps > ARB_RL_MAX_KBPS || up_kbps > ARB_RL_MAX_KBPS)
+        return ARB_RL_ERR_ARGS;
     if (down_kbps == 0 && up_kbps == 0) {
-        decider_ratelimit_remove(ip);
-        return DEC_RL_OK;
+        arbiter_ratelimit_remove(ip);
+        return ARB_RL_OK;
     }
 
     char iface[64] = {0};
@@ -526,47 +526,47 @@ int decider_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
     const char *tc  = dc_rl_tc();
     const char *ipt = dc_ipt_path();
 
-    int rc = DEC_RL_OK;
+    int rc = ARB_RL_OK;
     platform_mutex_lock(&dc_rl_lock);
 
     int idx = dc_rl_find_locked(ip);
     int existed = (idx >= 0);
     if (!existed) {
-        if (dc_rl_count >= DEC_RL_MAX) {
+        if (dc_rl_count >= ARB_RL_MAX) {
             platform_mutex_unlock(&dc_rl_lock);
-            return DEC_RL_ERR_FULL;
+            return ARB_RL_ERR_FULL;
         }
         idx = dc_rl_count++;
-        DeciderRateLimitRule *n = &dc_rl[idx];
+        ArbiterRateLimitRule *n = &dc_rl[idx];
         memset(n, 0, sizeof(*n));          /* YENI slot: kimse okumuyor */
         strncpy(n->target_ip, ip, sizeof(n->target_ip) - 1);
         n->enabled = 1;
     }
 
-    DeciderRateLimitRule *r = &dc_rl[idx];
+    ArbiterRateLimitRule *r = &dc_rl[idx];
 
     /* Once ESKI degerlerle cekirdek kurallarini sok: boylece up_kbps 0'a
      * cekildiginde de eski yukleme class'i kaldirilir. */
     if (existed) dc_rl_kernel_clear(tc, ipt, have_iface ? iface : NULL, r);
 
     /* Mark/slot her zaman dolu olmali (onceki temizlik sifirlamis olabilir). */
-    if (!r->mark) r->mark = DEC_RL_MARK_BASE | dc_rl_alloc_slot_locked();
+    if (!r->mark) r->mark = ARB_RL_MARK_BASE | dc_rl_alloc_slot_locked();
 
     r->down_kbps = down_kbps;
     r->up_kbps = up_kbps;
     r->enabled = 1;
-    r->error = DEC_RL_OK;
+    r->error = ARB_RL_OK;
     r->applied = 0;
 
     if (!have_iface) {
-        rc = DEC_RL_ERR_IFACE;
+        rc = ARB_RL_ERR_IFACE;
     } else if (!tc) {
-        rc = DEC_RL_ERR_TC;
+        rc = ARB_RL_ERR_TC;
     } else if (!ipt || access(ipt, X_OK) != 0) {
-        rc = DEC_RL_ERR_IPTABLES;
+        rc = ARB_RL_ERR_IPTABLES;
     } else {
         rc = dc_rl_kernel_apply(tc, ipt, iface, r);
-        if (rc == DEC_RL_OK) {
+        if (rc == ARB_RL_OK) {
             r->applied = 1;
         } else {
             /* Kismi kurulum birakma: ne varsa geri al. */
@@ -574,19 +574,19 @@ int decider_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
         }
     }
 
-    if (rc != DEC_RL_OK) r->error = rc;
+    if (rc != ARB_RL_OK) r->error = rc;
 
     platform_mutex_unlock(&dc_rl_lock);
 
-    if (rc == DEC_RL_OK) {
+    if (rc == ARB_RL_OK) {
         fprintf(stderr, "%s %s -> indirme %dkbit / yukleme %dkbit\n",
                 RL_TAG, ip, down_kbps, up_kbps);
     }
     return rc;
 }
 
-int decider_ratelimit_get(const char *ip, DeciderRateLimitRule *out) {
-    decider_ratelimit_init();
+int arbiter_ratelimit_get(const char *ip, ArbiterRateLimitRule *out) {
+    arbiter_ratelimit_init();
     if (!ip || !out) return 0;
     platform_mutex_lock(&dc_rl_lock);
     int i = dc_rl_find_locked(ip);
@@ -595,8 +595,8 @@ int decider_ratelimit_get(const char *ip, DeciderRateLimitRule *out) {
     return i >= 0 ? 1 : 0;
 }
 
-void decider_ratelimit_remove(const char *ip) {
-    decider_ratelimit_init();
+void arbiter_ratelimit_remove(const char *ip) {
+    arbiter_ratelimit_init();
     if (!ip || !ip[0]) return;
 
     char iface[64] = {0};
@@ -609,8 +609,8 @@ void decider_ratelimit_remove(const char *ip) {
     platform_mutex_unlock(&dc_rl_lock);
 }
 
-void decider_ratelimit_clear_all(void) {
-    decider_ratelimit_init();
+void arbiter_ratelimit_clear_all(void) {
+    arbiter_ratelimit_init();
 
     char iface[64] = {0};
     int have_iface = (dc_get_iface(iface, sizeof(iface)) == 0);
@@ -625,8 +625,8 @@ void decider_ratelimit_clear_all(void) {
     platform_mutex_unlock(&dc_rl_lock);
 }
 
-int decider_ratelimit_list(DeciderRateLimitRule *out, int max, int *count) {
-    decider_ratelimit_init();
+int arbiter_ratelimit_list(ArbiterRateLimitRule *out, int max, int *count) {
+    arbiter_ratelimit_init();
     if (count) *count = 0;
 
     platform_mutex_lock(&dc_rl_lock);
@@ -640,35 +640,35 @@ int decider_ratelimit_list(DeciderRateLimitRule *out, int max, int *count) {
     return n;
 }
 
-int decider_ratelimit_apply_bulk(const char **ips, int count,
+int arbiter_ratelimit_apply_bulk(const char **ips, int count,
                                  int down_kbps, int up_kbps) {
-    if (!ips || count <= 0) return DEC_RL_ERR_ARGS;
-    int first = DEC_RL_OK;
+    if (!ips || count <= 0) return ARB_RL_ERR_ARGS;
+    int first = ARB_RL_OK;
     for (int i = 0; i < count; i++) {
         if (!ips[i] || !ips[i][0]) continue;
-        int rc = decider_ratelimit_set(ips[i], down_kbps, up_kbps);
-        if (rc != DEC_RL_OK && first == DEC_RL_OK) first = rc;
+        int rc = arbiter_ratelimit_set(ips[i], down_kbps, up_kbps);
+        if (rc != ARB_RL_OK && first == ARB_RL_OK) first = rc;
     }
     return first;
 }
 
-void decider_ratelimit_remove_bulk(const char **ips, int count) {
+void arbiter_ratelimit_remove_bulk(const char **ips, int count) {
     if (!ips || count <= 0) return;
     for (int i = 0; i < count; i++) {
-        if (ips[i] && ips[i][0]) decider_ratelimit_remove(ips[i]);
+        if (ips[i] && ips[i][0]) arbiter_ratelimit_remove(ips[i]);
     }
 }
 
-const char *decider_ratelimit_strerror(int code) {
+const char *arbiter_ratelimit_strerror(int code) {
     switch (code) {
-    case DEC_RL_OK:           return "tamam";
-    case DEC_RL_ERR_ARGS:     return "gecersiz IP veya deger";
-    case DEC_RL_ERR_TC:       return "tc bulunamadi / komut basarisiz";
-    case DEC_RL_ERR_IPTABLES: return "iptables kullanilamadi";
-    case DEC_RL_ERR_IFACE:    return "ag arayuzu bilinmiyor";
-    case DEC_RL_ERR_IFB:      return "ifb/ingress hatti kurulamadi";
-    case DEC_RL_ERR_FULL:     return "rate limit tablosu dolu";
-    case DEC_RL_ERR_NOTFOUND: return "kayit bulunamadi";
+    case ARB_RL_OK:           return "tamam";
+    case ARB_RL_ERR_ARGS:     return "gecersiz IP veya deger";
+    case ARB_RL_ERR_TC:       return "tc bulunamadi / komut basarisiz";
+    case ARB_RL_ERR_IPTABLES: return "iptables kullanilamadi";
+    case ARB_RL_ERR_IFACE:    return "ag arayuzu bilinmiyor";
+    case ARB_RL_ERR_IFB:      return "ifb/ingress hatti kurulamadi";
+    case ARB_RL_ERR_FULL:     return "rate limit tablosu dolu";
+    case ARB_RL_ERR_NOTFOUND: return "kayit bulunamadi";
     default:                  return "bilinmeyen hata";
     }
 }

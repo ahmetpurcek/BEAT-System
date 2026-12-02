@@ -2,7 +2,7 @@
 /*
  * gui_widgets.c — ortak cizim yardimcilari (scissor, metin, panel, LED, rozet, scrollbar)
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
+ * Ashwire arayuz modulu.
  * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
@@ -173,11 +173,11 @@ void draw_badge(int x, int y, const char *text, int size, Color color) {
 
 /* Ortak alt-sekme cubugu — metne gore kompakt genislik, sola yasli.
  * Aktif sekme yalnizca dolgu + kenarlik ile belirtilir (alt cizgi yok).
- * Decider ve SENTINEL ayni sabitleri kullanir: boyutlar birebir aynidir.
+ * ARBITER ve SENTINEL ayni sabitleri kullanir: boyutlar birebir aynidir.
  * Doner: bu karede tiklanan sekme indeksi, tiklanmadiysa -1. */
 #define SUBTAB_H      26
 #define SUBTAB_PAD_X  15   /* her yanda; toplam 30px */
-#define SUBTAB_MIN_W  116  /* Decider ve SENTINEL alt sekmeleri birebir esit genislikte */
+#define SUBTAB_MIN_W  116  /* ARBITER ve SENTINEL alt sekmeleri birebir esit genislikte */
 
 int subtab_bar(int x, int y, const char *const *labels, const Color *colors,
                int count, int active) {

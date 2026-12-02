@@ -1,7 +1,7 @@
 /*
  * gui_scope.c — izleme listesi (kapsam) ve IDS alarm gorunumu
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
+ * Ashwire arayuz modulu.
  * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
@@ -100,16 +100,16 @@ void ids_rebuild_alert_view(void) {
 void mon_list_sync_scope(void) {
   if (g_mon_count <= 0) {
     ids_scope_clear();
-    /* Decider: bos izleme listesi = tum ag gozlenir (KURAL yoksa
+    /* Arbiter: bos izleme listesi = tum ag gozlenir (KURAL yoksa
      * yine de hicbir trafik bloklanmaz; yalnizca gozlem toplanir). */
-    decider_clear_scope();
+    arbiter_clear_scope();
   } else {
     const char *ips[IDS_SCOPE_MAX];
     int n = 0;
     for (int i = 0; i < g_mon_count && n < IDS_SCOPE_MAX; i++)
       ips[n++] = g_mon_ips[i];
     ids_scope_set(ips, n);
-    decider_set_scope(ips, n);
+    arbiter_set_scope(ips, n);
   }
   ids_rebuild_alert_view();
 }

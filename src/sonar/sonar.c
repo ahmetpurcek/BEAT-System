@@ -1,5 +1,5 @@
 /*
- * port_scanner.c — Stealth Advanced Port Scanner
+ * sonar.c — SONAR Stealth Advanced Port Scanner
  * IDS/IPS Evasion, Akıllı Gürültü Yönetimi, Servis / Zafiyet Tespiti
  * 
  * Özellikler:
@@ -17,7 +17,7 @@
  *  - Zafiyet veritabanı (built-in CVE lookup)
  *  - T0-T5 timing template + token-bucket pacing + adaptif RTT timeout
  */
-#include "port_scanner.h"
+#include "sonar.h"
 #include "service_probe.h"
 #include "utils.h"
 #include <stdio.h>

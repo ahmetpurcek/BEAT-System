@@ -1,15 +1,15 @@
 /*
- * network_ids.h — Kural Tabanlı Ağ Saldırı Tespit Sistemi (IDS)
+ * warden.h — WARDEN Kural Tabanlı Ağ Saldırı Tespit Sistemi (IDS)
  * Port taraması, brute force, flood, ARP zehirlenmesi, kötü amaçlı port
  * ve DNS/broadcast anomalilerini hafif eşik analiziyle tespit eder (Snort
  * mantığı, C ile). v2 (LAN katmanı): akış tablosundan her cihaz için
  * saldırı/kurban skoru ve tehdit durumu üretir (Tehdit Haritası).
  */
-#ifndef NETWORK_IDS_H
-#define NETWORK_IDS_H
+#ifndef WARDEN_H
+#define WARDEN_H
 
 #include "platform.h"
-#include "network_monitor.h"
+#include "siphon.h"
 #include <stdint.h>
 #include <time.h>
 

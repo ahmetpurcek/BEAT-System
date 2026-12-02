@@ -4,10 +4,10 @@
  * UDP'ye takılmaz, her protokolü görür.
  */
 
-#include "network_monitor.h"
+#include "siphon.h"
 #include "arp_scanner.h"
-#include "network_ids.h"
-#include "decider.h"
+#include "warden.h"
+#include "arbiter.h"
 #include "quic_sni.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -561,7 +561,7 @@ static void dissect_tcp(PacketRecord *pkt, const u_char *data, int len, int base
     int window = (data[14] << 8) | data[15];
     int payload_len = ip_payload_len - hdr_len;
 
-    /* Decider / RST enjeksiyonu icin ham TCP alanlarini sakla */
+    /* Arbiter / RST enjeksiyonu icin ham TCP alanlarini sakla */
     pkt->tcp_seq   = (unsigned int)seq;
     pkt->tcp_ack   = (unsigned int)ack;
     pkt->tcp_flags = (unsigned char)flags;
@@ -703,7 +703,7 @@ static void dissect_dns(PacketRecord *pkt, const u_char *data, int len, int base
         qname_off = parse_dns_name(qname, sizeof(qname), data, 12, len);
     }
 
-    /* Decider: yapısal alan adı + sinkhole için ham DNS mesajı */
+    /* Arbiter: yapısal alan adı + sinkhole için ham DNS mesajı */
     if (!is_resp && qdcount > 0) {
         char dom[MAX_DOMAIN_LEN];
         strncpy(dom, qname, sizeof(dom) - 1);
@@ -768,7 +768,7 @@ static void dissect_http(PacketRecord *pkt, const u_char *data, int len, int bas
     strncpy(pkt->protocol, "HTTP", sizeof(pkt->protocol) - 1);
     strncpy(pkt->info, line, sizeof(pkt->info) - 1);
 
-    /* Decider: Host başlığından yapısal alan adı */
+    /* Arbiter: Host başlığından yapısal alan adı */
     {
         char host[MAX_DOMAIN_LEN];
         if (find_http_host(data, len, host, sizeof(host)) && host[0]) {
@@ -814,7 +814,7 @@ static void dissect_tls(PacketRecord *pkt, const u_char *data, int len, int base
               "Content Type: %d (%s)\nVersion: %s\nLength: %d", ct, ct_str, vstr, tls_len);
     __sync_fetch_and_add(&stats.tls, 1);
 
-    /* Client Hello icindeki SNI -> yapısal alan adı (Decider) */
+    /* Client Hello icindeki SNI -> yapısal alan adı (Arbiter) */
     if (ct == 22 && len > 5 && data[5] == 1) {
         char sni[MAX_DOMAIN_LEN];
         if (tls_extract_sni(data, len, sni, sizeof(sni)) && sni[0]) {
@@ -1330,11 +1330,11 @@ static void mirror_init_own_mac(const char *iface) {
                 g_own_ip_monitor);
     }
 
-    /* Decider motoruna ag baglamini besle: ham enjeksiyon arayuzu,
+    /* Arbiter motoruna ag baglamini besle: ham enjeksiyon arayuzu,
      * kendi MAC (kaynak MAC olarak), kendi IP (yerel TX ayirt etmek icin). */
-    if (real && real[0] && strcmp(real, "any") != 0) decider_set_iface(real);
-    if (g_own_mac_mirror_valid) decider_set_own_mac(g_own_mac_mirror);
-    if (g_own_ip_monitor_valid) decider_set_own_ip(g_own_ip_monitor);
+    if (real && real[0] && strcmp(real, "any") != 0) arbiter_set_iface(real);
+    if (g_own_mac_mirror_valid) arbiter_set_own_mac(g_own_mac_mirror);
+    if (g_own_ip_monitor_valid) arbiter_set_own_ip(g_own_ip_monitor);
 }
 
 /* SPAN/mirror algilama: bize gonderilmeyen (foreign) kareleri say.
@@ -1468,7 +1468,7 @@ int full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
 
 void full_monitor_init(void) {
     if (initialized) return;
-    decider_init();
+    arbiter_init();
     platform_mutex_init(&global_lock);
     memset(packet_buffer, 0, sizeof(packet_buffer));
     memset(&stats, 0, sizeof(stats));
@@ -1486,7 +1486,7 @@ void full_monitor_cleanup(void) {
     if (!initialized) return;
     running = 0;
     platform_sleep_ms(200);
-    decider_cleanup();
+    arbiter_cleanup();
     full_monitor_pcap_record_stop();
     if (g_dump_lock_init) {
         platform_mutex_destroy(&g_dump_lock);
@@ -1543,15 +1543,15 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
         act_note(&pkt);
         arp_spoof_note_seen(&pkt);   /* iceride calisma durumu kontrol edilir */
         pcap_dump_record(header, packet);
-        /* Decider: kurban (bize ait olmayan) trafigini gozle ve kural
+        /* Arbiter: kurban (bize ait olmayan) trafigini gozle ve kural
          * varsa DNS sinkhole / TCP RST ile uygula. */
-        decider_observe(&pkt);
+        arbiter_observe(&pkt);
     } else if (own_local_out) {
         /* Tek-makine senaryosu: kendi cikis trafigimiz (kaynak IP = kendi IP,
          * or. Firefox DNS sorgusu / TLS ClientHello SNI). Kurban = kendi IP
          * oldugu icin gozlem kaydedilir ve bloklama yerel (loopback) teslimle
          * uygulanir. */
-        decider_observe(&pkt);
+        arbiter_observe(&pkt);
     }
 
     /* Eğer protokol hâlâ boşsa varsayılan ata */
@@ -1805,7 +1805,7 @@ static void *procnet_fallback_thread(void *arg) {
     (void)arg;
     fprintf(stderr, "[FULL_MONITOR] Fallback mode: polling /proc/net (no CAP_NET_RAW for pcap)\n");
     fprintf(stderr, "[FULL_MONITOR] Ipucu: Tum trafigi gormek icin sudo ile calistirin veya:\n");
-    fprintf(stderr, "[FULL_MONITOR]   sudo setcap cap_net_raw,cap_net_admin+eip ./build/beat_system\n");
+    fprintf(stderr, "[FULL_MONITOR]   sudo setcap cap_net_raw,cap_net_admin+eip ./build/ashwire\n");
 
     platform_sleep_ms(1000); /* ilk başta biraz bekle */
 
@@ -2602,8 +2602,8 @@ static void *arp_spoof_loop(void *arg) {
             g_gateway_mac[0], g_gateway_mac[1], g_gateway_mac[2],
             g_gateway_mac[3], g_gateway_mac[4], g_gateway_mac[5]);
     g_gateway_mac_valid = 1;
-    /* Decider: kurban->sunucu yonu RST icin gateway MAC'i kaydet */
-    decider_set_gateway_mac(g_gateway_mac);
+    /* Arbiter: kurban->sunucu yonu RST icin gateway MAC'i kaydet */
+    arbiter_set_gateway_mac(g_gateway_mac);
 
     /* IPv6 (NDP) hedefi: gateway link-local adresini coz, raw soket ac */
     if (ndp_resolve_gateway_v6(g_gateway_v6, sizeof(g_gateway_v6)) == 0) {

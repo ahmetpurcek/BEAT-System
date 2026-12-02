@@ -1,13 +1,11 @@
 /*
- * gui_packets.c — paket izleme paneli + gorunum ring tamponlari
+ * gui_siphon.c — SIPHON paket yakalama/analiz paneli + gorunum ring tamponlari
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
- * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
- * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
+ * Ashwire arayuz modulu.
  */
 #include "gui_internal.h"
 
-/* ===== Paket Izleme gorunum tamponu (delta akis) =====
+/* ===== SIPHON gorunum tamponu (delta akis) =====
  * Eski tasarim her 100 ms'de ring'in TAMAMINI (16K x ~14.5 KB ~ 237 MB)
  * global_lock altinda kopyaliyordu; capture thread'i bloke olup kernel
  * paket dusuruyor, liste titriyor, sayfa bosaliyor ve sayac geriye
@@ -28,9 +26,9 @@ static float g_scroll_nm_devices = 0;    /* network monitor cihaz listesi scroll
 static char g_nm_target[MAX_IP_LEN] = {0}; /* network monitor secili hedef */
 static int g_nm_prev_packet_count = 0;  /* auto-scroll icin onceki paket sayisi */
 static int g_nm_auto_scroll = 1;        /* 1=en altta, otomatik kaydir */
-int g_nm_flow_paused = 0;        /* Paket Izleme akis kilidi (izleme SURUYOR) */
+int g_nm_flow_paused = 0;        /* SIPHON akis kilidi (izleme SURUYOR) */
 int g_nm_flow_dirty = 1;         /* kilitli akis tek seferlik yenilensin mi */
-static char g_pkt_filter[256];         /* display filtre ifadesi (Paket Izleme) */
+static char g_pkt_filter[256];         /* display filtre ifadesi (SIPHON) */
 static char g_pkt_filter_prev[256];    /* onceki ifade: degisiklik algilamak icin */
 static int g_pkt_filter_active = 0;    /* filtre kutusu odakli mi (metin girisi) */
 static int g_nm_hide_own_arp = 1;      /* kendi (spoof) ARP trafigini gizle (varsayilan acik) */
@@ -96,8 +94,8 @@ static void nm_clip_text(const char *in, char *out, size_t outsz, int maxw,
   }
 }
 
-/* ========== Paket Izleme ========== */
-void draw_panel_packets(int W, int H) {
+/* ========== SIPHON ========== */
+void draw_panel_siphon(int W, int H) {
   int py = 86;
   int panel_h = H - py - 12;
   char buf[256];
@@ -111,7 +109,7 @@ void draw_panel_packets(int W, int H) {
     int lw = ctrl_w - 24; /* sol/sag esit 12px ic bosluk */
     DrawRoundedPanel((Rectangle){12, py, ctrl_w, panel_h}, COLOR_PANEL,
                      ui_alpha(COLOR_BORDER, 150));
-    draw_panel_title(lx, py + 8, "Paket İzleme", 13, COLOR_ACCENT);
+    draw_panel_title(lx, py + 8, "SIPHON", 13, COLOR_ACCENT);
 
     int capture_for_this =
         (g_capture_all ||
@@ -218,7 +216,7 @@ void draw_panel_packets(int W, int H) {
     DrawRectangle(lx, cy, lw, 1, ui_alpha(COLOR_BORDER, 140));
     cy += 8;
 
-    /* --- Paket akisi kontrolleri (izleme yalnizca Alarm Merkezi'nden durur) --- */
+    /* --- Paket akisi kontrolleri (izleme header'dan durur) --- */
     if (g_capture_all || g_capture_active_ip[0]) {
       draw_led(30, cy + 8, 4, COLOR_GREEN, 1);
       DrawTextC("Trafik İzleniyor", 38, cy + 3, 10, COLOR_GREEN);
@@ -339,7 +337,7 @@ void draw_panel_packets(int W, int H) {
         DrawTextC(buf, 44 + kbw + 8, cy + 6, 9, COLOR_GREEN);
         char pp[200], pfit[200];
         full_monitor_pcap_record_path(pp, sizeof(pp));
-        nm_clip_text(pp[0] ? pp : "/tmp/beat_system.pcap", pfit, sizeof(pfit),
+        nm_clip_text(pp[0] ? pp : "/tmp/ashwire.pcap", pfit, sizeof(pfit),
                      ctrl_w - 28, 7);
         DrawTextC(pfit, 24, cy + 24, 7, COLOR_TEXT_DIM);
         cy += 36;
@@ -348,7 +346,7 @@ void draw_panel_packets(int W, int H) {
         if (pbw < 130) pbw = 130;
         if (pbw > 180) pbw = 180;
         if (GuiButton((Rectangle){24, cy, pbw, 22}, "PCAP Kaydet")) {
-          if (full_monitor_pcap_record_start("/tmp/beat_system.pcap") != 0)
+          if (full_monitor_pcap_record_start("/tmp/ashwire.pcap") != 0)
             g_pcap_rec_fail = 1;
           else
             g_pcap_rec_fail = 0;
@@ -620,7 +618,7 @@ void draw_panel_packets(int W, int H) {
       if (nm_dpc == 0) {
         const char *msg;
         if (!g_nm_target[0])
-          msg = "Bir hedef IP seçin."; /* Port Tarayici davranisi: once hedef */
+          msg = "Bir hedef IP seçin."; /* SONAR davranisi: once hedef */
         else if (!capture_for_this)
           msg = "İzleme başlatılmadı.";
         else if (g_pkt_filter[0])

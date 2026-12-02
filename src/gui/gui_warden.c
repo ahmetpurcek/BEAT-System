@@ -1,17 +1,15 @@
 /*
- * gui_alarms.c — alarm merkezi paneli
+ * gui_warden.c — WARDEN (IDS alarm) paneli
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
- * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
- * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
+ * Ashwire arayuz modulu.
  */
 #include "gui_internal.h"
 
 /* ===== Modul durumu ===== */
 static float g_scroll_alerts = 0;
 
-/* ========== Alarm Merkezi (IDS) ========== */
-void draw_panel_security(int W, int H) {
+/* ========== WARDEN (IDS) ========== */
+void draw_panel_warden(int W, int H) {
   int y0 = 86;
   char buf[256];
 

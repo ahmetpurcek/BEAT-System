@@ -1,19 +1,18 @@
 /*
- * gui.h — raylib GUI Modülü (BEAT System)
+ * gui.h — raylib GUI Modülü (Ashwire)
  *
- * BEAT System arayuzu:
+ * Ashwire arayuzu:
  *  - Koyu gri zemin, siyah paneller, kirmizi ve koyu sari aksan
- *  - Sekmeler: Dashboard / Alarm Merkezi / Paket Izleme /
- *    Port Tarayici / Decider / SENTINEL
- *  - Tum backend yuzeyi cizilir: ag taramasi, IDS alarmlari,
- *    paket yakalama (Wireshark-tarzi PDU + hex), port taramasi + CVE.
+ *  - Sekmeler: DASHBOARD / WARDEN / SIPHON / SONAR / ARBITER / SENTINEL
+ *  - Tum backend yuzeyi cizilir: ag taramasi, WARDEN IDS alarmlari,
+ *    SIPHON paket yakalama (Wireshark-tarzi PDU + hex), SONAR port taramasi + CVE.
  */
 #ifndef GUI_H
 #define GUI_H
 #include "raylib.h"
 
 /* ============================================================
- * BEAT System Paleti
+ * Ashwire Paleti
  * Agirlik: koyu gri > siyah > kirmizi > koyu sari
  * Kucuk durum isaretlerinde (acik/kapali, onem) ek renkler kalir.
  * ============================================================ */
@@ -55,11 +54,11 @@
 /* ========== Tabs ========== */
 typedef enum {
     TAB_DASHBOARD = 0,
-    TAB_SECURITY,
-    TAB_PACKETS,    /* Paket Izleme */
-    TAB_PORTS,      /* Port Tarayici */
-    TAB_DECIDER, /* Decider (ust seviye sekme) */
-    TAB_SENTINEL,   /* SENTINEL v2 — otonom kamera istismar hatti */
+    TAB_WARDEN,     /* WARDEN — IDS alarm merkezi */
+    TAB_SIPHON,     /* SIPHON — paket yakalama ve analiz */
+    TAB_SONAR,      /* SONAR — port ve servis tarayici */
+    TAB_ARBITER,    /* ARBITER — kural, bloklama ve hiz sinirlama */
+    TAB_SENTINEL,   /* SENTINEL — otonom kamera kesif ve denetim hatti */
     TAB_COUNT
 } GuiTab;
 

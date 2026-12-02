@@ -1,20 +1,20 @@
 /*
  * main.c — Ana Giriş Noktası
- * BEAT System — C Native Desktop Uygulaması
+ * Ashwire — C Native Desktop Uygulaması
  *
  * İki çalışma modu:
  *   1) GUI modu (varsayılan): raylib penceresi ile normal masaüstü deneyimi.
- *   2) HEADLESS modu (--headless): GUI/raylib olmadan paket yakalar, IDS
- *      motoruna besler ve üretilen uyarıları stdout'a + opsiyonel JSONL
+ *   2) HEADLESS modu (--headless): GUI/raylib olmadan paket yakalar, WARDEN
+ *      IDS motoruna besler ve üretilen uyarıları stdout'a + opsiyonel JSONL
  *      dosyasına yazar. Gerçek trafikle FP ölçümü ve SIEM entegrasyonu için.
  */
 #include "platform.h"
 #include "utils.h"
 #include "arp_scanner.h"
-#include "network_monitor.h"
-#include "network_ids.h"
+#include "siphon.h"
+#include "warden.h"
 #include "arp_block.h"
-#include "port_scanner.h"
+#include "sonar.h"
 #include "gui.h"
 #include "sentinel.h"
 #include <stdio.h>
@@ -53,7 +53,7 @@ static void usage(const char *argv0) {
         "\n"
         "SENTINEL (cevrimdisi firmware analizi):\n"
         "  %s --sentinel-fw <imaj>\n"
-        "  Ornek: sudo %s --sentinel-fw /root/beat-fw/FW_TV-IP310PI-5.0.1.dav\n\n",
+        "  Ornek: sudo %s --sentinel-fw /root/ashwire-fw/FW_TV-IP310PI-5.0.1.dav\n\n",
         argv0, argv0, argv0, argv0);
 }
 
@@ -354,7 +354,7 @@ int main(int argc, char *argv[]) {
     if (argc > 2 && !strcmp(argv[1], "--sentinel-fw"))
         return sentinel_fw_cli(argv[2]);
 
-    printf("=== BEAT System ===\n");
+    printf("=== ASHWIRE ===\n");
     printf("Platform: %s\n", PLATFORM_NAME);
 
     /* Paket yakalama (pcap), ARP spoof ve NDP zehirleme root gerektirir */
@@ -363,7 +363,7 @@ int main(int argc, char *argv[]) {
                 "UYARI: Root olarak calismiyorsunuz!\n"
                 "Paket yakalama, ARP spoof ve NDP islemleri root yetkisi "
                 "ister.\n"
-                "Tum ozellikler icin: sudo ./build/beat_system\n");
+                "Tum ozellikler icin: sudo ./build/ashwire\n");
     }
 
     /* Platform başlat */
@@ -400,6 +400,6 @@ int main(int argc, char *argv[]) {
     scanner_cleanup();
     platform_cleanup();
 
-    printf("BEAT System kapatildi.\n");
+    printf("Ashwire kapatildi.\n");
     return 0;
 }

@@ -79,7 +79,7 @@ static void rtsp_tests(SnTarget *t) {
     /* 1) Kimliksiz OPTIONS -> Server basligi (fingerprint) */
     snprintf(req, sizeof(req),
              "OPTIONS rtsp://%s:%d/ RTSP/1.0\r\nCSeq: 1\r\n"
-             "User-Agent: BEAT-SENTINEL\r\n\r\n", t->ip, t->rtsp_port);
+             "User-Agent: Ashwire-Sentinel\r\n\r\n", t->ip, t->rtsp_port);
     if (rtsp_send(t->ip, t->rtsp_port, req, resp, sizeof(resp)) > 0) {
         int st = rtsp_status(resp);
         char *srv = strstr(resp, "Server:");

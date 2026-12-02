@@ -1,12 +1,12 @@
-# BEAT System
+# Ashwire
 
 **Linux LAN security console — discovery, capture, IDS, active response, and IP-camera assessment in one window.**
 
-BEAT System is a C11 desktop application built on Raylib/raygui. It watches a LAN segment, turns one packet/device pipeline into several views (packet list, alerts, per-site observations), and can act on the network through raw packet injection and iptables.
+Ashwire is a C11 desktop application built on Raylib/raygui. It watches a LAN segment, turns one packet/device pipeline into several views (packet list, alerts, per-site observations), and can act on the network through raw packet injection and iptables.
 
 The user interface is in Turkish. UI labels are quoted in this document exactly as they appear on screen.
 
-> **Authorized use only.** Use BEAT only on networks and devices you own or have explicit permission to test. See [Legal](#11-legal).
+> **Authorized use only.** Use Ashwire only on networks and devices you own or have explicit permission to test. See [Legal](#11-legal).
 
 ---
 
@@ -28,23 +28,23 @@ The user interface is in Turkish. UI labels are quoted in this document exactly 
 
 ## 1. Overview
 
-BEAT is not a collection of unrelated scripts. The same `PacketRecord` produced by the capture layer feeds the packet viewer, the IDS and the Decider engine. Device discovery feeds the watchlist, which in turn bounds what the IDS and the capture session will process.
+Ashwire is not a collection of unrelated scripts. The same `PacketRecord` produced by the capture layer feeds the packet viewer, the IDS and the ARBITER engine. Device discovery feeds the watchlist, which in turn bounds what the IDS and the capture session will process.
 
 | Stage | Engine | Result |
 |---|---|---|
 | 1. Discovery | `arp_scanner` | Devices on the local segment, with vendor/hostname and device class |
-| 2. Scope | `gui_scope` → `ids_scope_set()` / `decider_set_scope()` | Watchlist (`İZLEME LİSTESİ`) used by capture and IDS |
-| 3. Visibility | `network_monitor` + `filter_engine` | Dissected packets, PDU/hex view, display filter, `.pcap` export |
-| 4. Detection | `network_ids` | Signature and behavioural alerts with severity, score, confidence and evidence bits |
-| 5. Response | `arp_block`, `decider` + `raw_inject` | ARP black-hole, DNS sinkhole / TCP RST / ICMP, iptables `BEAT_SB` |
+| 2. Scope | `gui_scope` → `ids_scope_set()` / `arbiter_set_scope()` | Watchlist (`İZLEME LİSTESİ`) used by capture and IDS |
+| 3. Visibility | `siphon` + `filter_engine` | Dissected packets, PDU/hex view, display filter, `.pcap` export |
+| 4. Detection | `warden` | Signature and behavioural alerts with severity, score, confidence and evidence bits |
+| 5. Response | `arp_block`, `arbiter` + `raw_inject` | ARP black-hole, DNS sinkhole / TCP RST / ICMP, iptables `ASHWIRE_SB` |
 
 A separate camera line runs beside the IDS pipeline:
 
 ```
-arp_scanner ──► İZLEME LİSTESİ (scope) ──► network_monitor ──► filter_engine ──► Paket İzleme
+arp_scanner ──► İZLEME LİSTESİ (scope) ──► siphon ──► filter_engine ──► SIPHON
                                               │
-                                              ├──► network_ids ──► Alarm Merkezi / headless JSONL
-                                              └──► decider ──► raw_inject + iptables BEAT_SB
+                                              ├──► warden ──► WARDEN / headless JSONL
+                                              └──► arbiter ──► raw_inject + iptables ASHWIRE_SB
 
 arp_block ──► KES / AÇ (per device, raw ARP)
 
@@ -61,14 +61,14 @@ The watchlist is the IDS scope boundary. Its behaviour is not identical on every
 |---|---|
 | Live capture / IDS | `AĞI İZLE` refuses to start with an empty list. With an empty list the IDS processes nothing (`ids_scope_allows()` returns false). |
 | Per-device capture | The `İZLE` button on a device row starts a capture session for that device even if it is not in the list. |
-| Decider | The GUI mirrors the watchlist into the Decider scope. An empty scope means "all observed devices". |
+| ARBITER | The GUI mirrors the watchlist into the ARBITER scope. An empty scope means "all observed devices". |
 | ARP black-hole | Independent; triggered per device with `KES` / `AÇ`. |
 | Port scanner | Independent; target is selected manually. |
 | Camera line | Independent; it does not read the watchlist. |
 
 ### 1.2 Enforcement position
 
-BEAT is not an inline gateway. To act on another device's traffic it must first be in path:
+Ashwire is not an inline gateway. To act on another device's traffic it must first be in path:
 
 - `İZLE` on a device starts two-way ARP spoofing and full-MITM partner poisoning, so traffic between that device and the rest of the LAN passes through the host.
 - `AĞI İZLE` starts gateway-level spoofing for the devices in the watchlist.
@@ -82,13 +82,13 @@ Without that position, the reactive DNS/RST/ICMP engines cannot see the victim's
 | Area | What is available |
 |---|---|
 | **Device discovery** | Raw ARP sweep combined with `/proc/net/arp` and `ip neigh`; hostname/vendor lookup; device classification (router, computer, phone, IoT); automatic background scan every 15 s |
-| **Watchlist** | `İZLEME LİSTESİ` panel; `TÜMÜNÜ EKLE`, per-device add/remove; drives IDS scope and mirrors into Decider |
+| **Watchlist** | `İZLEME LİSTESİ` panel; `TÜMÜNÜ EKLE`, per-device add/remove; drives IDS scope and mirrors into ARBITER |
 | **Live capture** | `libpcap` capture with a limited `procfs` fallback when permissions are missing; L2–L7 dissection; DNS qname, TLS SNI, HTTP `Host` and QUIC SNI written to `app_domain` |
-| **Packet viewer** | Live packet list, Wireshark-style display filter, PDU layer tree, frame hex dump, own-ARP hiding, `.pcap` recording to `/tmp/beat_system.pcap` |
+| **Packet viewer** | Live packet list, Wireshark-style display filter, PDU layer tree, frame hex dump, own-ARP hiding, `.pcap` recording to `/tmp/ashwire.pcap` |
 | **Display filter** | Subset of Wireshark syntax, e.g. `ip.addr == 192.168.1.10 && tcp.port == 443`, `dns`, `info contains GET` |
 | **IDS** | 20 payload signatures plus stateful behavioural detectors: ARP spoof/MITM, fast and slow port scans, SSH brute force, floods, DNS tunnel/DGA, malware/exploit indicators. Alerts carry severity, score, confidence and evidence bits; duplicate alerts are suppressed |
 | **ARP black-hole** | Two-way forged ARP replies cut a device's path to the gateway (`KES`); correct replies restore it (`AÇ`). This is not a MITM and does not forward traffic |
-| **Decider** | Per `(device IP, domain)` rules with exact, subdomain, `*.domain`, glob and `*` forms; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `BEAT_SB` chain in `FORWARD`, `INPUT` and `OUTPUT` |
+| **ARBITER** | Per `(device IP, domain)` rules with exact, subdomain, `*.domain`, glob and `*` forms; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `ASHWIRE_SB` chain in `FORWARD`, `INPUT` and `OUTPUT` |
 | **Site observations** | `HISTORY` ledger shows which device contacted which domain, hit count, last-seen time and whether an active rule matches |
 | **QUIC SNI** | OpenSSL-based SNI extraction from QUIC Initial packets (UDP/443), used by the dissector and by site rules |
 | **Port scanner** | Target from the discovered device list; `Top Portlar`, `1 - 1024`, `1 - 10000` and `Tam (65535)` ranges; TCP connect scans from the GUI; results show open/filtered, service, product/version, vulnerability count (expandable), TLS badge and RTT |
@@ -130,7 +130,7 @@ Notes:
 | Tool | Package | Needed for | Missing behaviour |
 |---|---|---|---|
 | `ffmpeg` | `ffmpeg` | Camera live view, snapshot | Discovery/access still work; `İZLE` reports that ffmpeg is unavailable |
-| `iptables` | `iptables` | `BEAT_SB` kernel DROP layer | DNS/RST/ICMP injection still works; kernel layer is disabled |
+| `iptables` | `iptables` | `ASHWIRE_SB` kernel DROP layer | DNS/RST/ICMP injection still works; kernel layer is disabled |
 | `ip` | `iproute2` | Default route and neighbour table | Interface/gateway autodetection may be incomplete |
 | `xhost` | `x11-xserver-utils` | Giving root access to the X11 display | Only needed when launching the GUI with `sudo` |
 | `binwalk`, `unsquashfs`, `debugfs` | `binwalk`, `squashfs-tools`, `e2fsprogs` | Firmware extraction layers | That layer is skipped and reported as such |
@@ -260,7 +260,7 @@ On the verified host, configure prints (abridged):
 -- Found OpenGL: /usr/lib/x86_64-linux-gnu/libOpenGL.so
 -- Found X11: /usr/include
 -- ffmpeg bulundu: /usr/bin/ffmpeg (canli izleme / kayit / snapshot)
--- iptables bulundu: /usr/sbin/iptables (Decider BEAT_SB zinciri)
+-- iptables bulundu: /usr/sbin/iptables (ARBITER ASHWIRE_SB zinciri)
 -- ip bulundu: /usr/sbin/ip (ip route / ip neigh)
 -- Platform: Linux
 -- Derleyici: /usr/bin/cc
@@ -271,29 +271,29 @@ The build messages are Turkish because they come from the project's `CMakeLists.
 The binary is written to:
 
 ```text
-build/beat_system
+build/ashwire
 ```
 
 ### 5.3 Verify the build
 
 ```bash
-test -x build/beat_system && echo "binary: OK"
-file build/beat_system
-ldd build/beat_system | grep -E 'raylib|glfw|pcap|ssl|crypto|crypt'
-./build/beat_system --headless --help
+test -x build/ashwire && echo "binary: OK"
+file build/ashwire
+ldd build/ashwire | grep -E 'raylib|glfw|pcap|ssl|crypto|crypt'
+./build/ashwire --headless --help
 ```
 
-The last command prints the headless/firmware usage and exits successfully. Note that `--help` is only handled in headless mode; `./build/beat_system --help` without `--headless` starts the GUI.
+The last command prints the headless/firmware usage and exits successfully. Note that `--help` is only handled in headless mode; `./build/ashwire --help` without `--headless` starts the GUI.
 
 ### 5.4 Clean and out-of-tree rebuild
 
 A reproducible check that does not touch the existing `build/` directory:
 
 ```bash
-rm -rf /tmp/beat-build
-cmake -S . -B /tmp/beat-build -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/beat-build -j"$(nproc)"
-file /tmp/beat-build/beat_system
+rm -rf /tmp/ashwire-build
+cmake -S . -B /tmp/ashwire-build -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/ashwire-build -j"$(nproc)"
+file /tmp/ashwire-build/ashwire
 ```
 
 To rebuild in place:
@@ -337,7 +337,7 @@ cmake --build build -j"$(nproc)"
 ### 6.1 GUI
 
 ```bash
-./build/beat_system
+./build/ashwire
 ```
 
 Device discovery starts automatically (background scan every 15 seconds). The font is resolved relative to the executable directory and the project root, so running from `build/` works.
@@ -350,7 +350,7 @@ The full feature set needs root:
 |---|---|---|
 | Live capture | Yes (unless `CAP_NET_RAW` is granted) | `AF_PACKET` / libpcap |
 | ARP black-hole | Yes | Raw ARP frame injection |
-| Decider | Yes | Raw injection + `iptables` |
+| ARBITER | Yes | Raw injection + `iptables` |
 | Camera discovery | No | TCP/RTSP/HTTP/ONVIF/SSDP/mDNS; ARP phase uses a UDP knock and the neighbour table |
 | Port scanner (GUI) | No | TCP connect |
 | Camera live view | No | `ffmpeg` subprocess |
@@ -359,7 +359,7 @@ Run with root and X11 access:
 
 ```bash
 xhost +local:root
-sudo -E ./build/beat_system
+sudo -E ./build/ashwire
 xhost -local:root
 ```
 
@@ -376,7 +376,7 @@ Without root the application still opens: capture falls back to `procfs` (local 
 ### 6.4 Headless IDS
 
 ```bash
-sudo ./build/beat_system --headless [OPTIONS]
+sudo ./build/ashwire --headless [OPTIONS]
 ```
 
 `--help` / `-h` is handled here, not in GUI mode.
@@ -397,7 +397,7 @@ sudo ./build/beat_system --headless [OPTIONS]
 Example:
 
 ```bash
-sudo ./build/beat_system --headless \
+sudo ./build/ashwire --headless \
     --iface eth0 \
     --scope-cidr 192.168.1.0/24 \
     --duration 60 \
@@ -437,7 +437,7 @@ JSONL field layout (illustrative values, not a captured alert):
 ### 6.5 Offline firmware analysis
 
 ```bash
-./build/beat_system --sentinel-fw /path/to/firmware.bin
+./build/ashwire --sentinel-fw /path/to/firmware.bin
 ```
 
 No root and no network access are required. The command prints a summary and any findings, and extracts into `sentinel_fw/<first 16 hex characters of the SHA-256>/` relative to the current directory (git-ignored).
@@ -464,7 +464,7 @@ Each finding prints severity, CVSS, status, title, detail, class, CWE and eviden
 
 The application has six top-level tabs.
 
-### 7.1 Dashboard
+### 7.1 DASHBOARD
 
 - `AĞDAKİ CİHAZLAR`: discovered devices, gateway and local host.
 - Per-device actions: `KES` / `AÇ` (ARP black-hole), `İZLE` (capture + MITM), `İzleme Listesine Ekle`.
@@ -473,23 +473,23 @@ The application has six top-level tabs.
 - `ENGELLENEN CİHAZLAR`: devices currently cut off by the ARP engine.
 - `TARAMA KAYITLARI`: discovery log.
 
-### 7.2 Alarm Merkezi
+### 7.2 WARDEN
 
 - Counters for rules, packets, flows and total alerts.
 - Severity filters: `TÜMÜ`, `KRİTİK`, `YÜKSEK`, `ORTA`, `DÜŞÜK`; `TEMİZLE`.
 - `TEHDİT ALARMLARI` list with score, rule and flow identifiers.
 - When the IDS is idle, the panel shows `IDS pasif — 'Ağı İzle' ile ağ trafiğini analiz edin.`
 
-### 7.3 Paket İzleme
+### 7.3 SIPHON
 
 - Live packet list, target selection, `AĞI İZLE` / `DURDUR`.
 - ARP spoof state (`ARP SPOOF: AKTIF` / `KAPALI`) and the number of poisoned gateway peers.
 - `Filtre:` display-filter box with validation feedback.
 - PDU layer tree and `Frame Hex Dump`.
 - `Kendi ARP trafiğini gizle`.
-- `PCAP Kaydet` writes to `/tmp/beat_system.pcap`.
+- `PCAP Kaydet` writes to `/tmp/ashwire.pcap`.
 
-### 7.4 Port Tarayıcı
+### 7.4 SONAR
 
 - Pick a discovered device as the target.
 - Ranges: `Top Portlar`, `1 - 1024`, `1 - 10000`, `Tam (65535)`.
@@ -498,9 +498,9 @@ The application has six top-level tabs.
 
 The GUI launches TCP connect scans. The scanner core contains additional raw scan modes, but they are not exposed by the current interface (see [Limits](#10-limits-and-operational-notes)).
 
-### 7.5 Decider
+### 7.5 ARBITER
 
-- Two views: `BLOCKLIST` (rules) and `HISTORY` (visited sites).
+- Three sub-tabs: `BLOCKLIST` (rules), `RATE LIMITER` (per-IP bandwidth shaping via tc/HTB), and `HISTORY` (visited sites).
 - `Mod:` `DNS`, `RST` or `Ikisi`; `Sinkhole:` address field; global `ACIK` toggle.
 - Rules are per device IP and domain, including `*`, `*.example.com` and glob forms.
 - `ENGELI AC` removes a rule and its kernel drops.
@@ -508,13 +508,14 @@ The GUI launches TCP connect scans. The scanner core contains additional raw sca
 
 ### 7.6 SENTINEL
 
-Two sub-tabs: `Kameralar` and `İzleme`.
+Three sub-tabs: `CAMERAS`, `LIVE`, and `AUDIT`.
 
-- `Kameralar`: left list, right detail panel. `KAMERA BUL`, `BOŞALT`.
+- `CAMERAS`: left list, right detail panel. `KAMERA BUL`, `BOŞALT`.
 - Detail actions: `OTONOM ERİŞ`, `ZAFİYET SONDASI`, `PARMAK İZİ+ONVIF`, `ELLE DENE`, `LİSTEDEN ÇIKAR`.
 - Evidence/confidence is shown per camera (e.g. `güven: 72%`).
-- `İzleme`: camera cards with `İZLE` / `DURDUR` and `ANLIK GÖRÜNTÜ`.
+- `LIVE`: camera cards with `İZLE` / `DURDUR` and `ANLIK GÖRÜNTÜ`.
 - `İZLE` requires an existing access result (`found_url`); run autonomous or manual access first. Up to 8 streams can be open. Snapshots are written to `snapshots/cam_<ip>.png`.
+- `AUDIT`: autonomous multi-phase camera security audit engine (aggressiveness, pivot, fuzz, cloud, firmware image, time window, live logs, findings and report).
 
 ---
 
@@ -572,7 +573,7 @@ All network work runs in one background worker thread; the GUI stays responsive.
 Key files (not an exhaustive tree):
 
 ```text
-BEAT-System/
+ashwire/
 ├── CMakeLists.txt
 ├── README.md
 ├── assets/fonts/Roboto-Regular.ttf
@@ -580,20 +581,20 @@ BEAT-System/
 ├── include/
 │   ├── gui.h
 │   ├── core/{platform.h,utils.h}
-│   ├── network/{arp_scanner,arp_block,network_monitor,network_ids,
-│   │            filter_engine,raw_inject,quic_sni,decider}.h
-│   ├── portscan/port_scanner.h
+│   ├── network/{arp_scanner,arp_block,siphon,warden,
+│   │            filter_engine,raw_inject,quic_sni,arbiter,arbiter_ratelimit}.h
+│   ├── sonar/{sonar,service_probe}.h
 │   └── sentinel/{sentinel,sentinel_net,sentinel_discovery,
 │                 sentinel_vuln,sentinel_access,sentinel_video}.h
 └── src/
     ├── main.c
     ├── core/{platform.c,utils.c}
-    ├── gui/{gui_app,gui_dashboard,gui_alarms,gui_packets,gui_portscan,
-    │        gui_decider,gui_sentinel,gui_scope,gui_widgets}.c
+    ├── gui/{gui_app,gui_dashboard,gui_warden,gui_siphon,gui_sonar,
+    │        gui_arbiter,gui_sentinel,gui_scope,gui_widgets}.c
     ├── gui/gui_internal.h
-    ├── network/{arp_scanner,arp_block,network_monitor,network_ids,
-    │            filter_engine,raw_inject,quic_sni,decider}.c
-    ├── portscan/port_scanner.c
+    ├── network/{arp_scanner,arp_block,siphon,warden,
+    │            filter_engine,raw_inject,quic_sni,arbiter,arbiter_ratelimit}.c
+    ├── sonar/{sonar,service_probe}.c
     └── sentinel/{sentinel_net,sentinel_discovery,sentinel_vuln,
                   sentinel_access,sentinel_video,sentinel_fw}.c
 ```
@@ -605,13 +606,13 @@ Module dependency map (direct, file-level):
 | `core/platform.c` | Threads, mutexes, interfaces, process helpers | libc, pthread |
 | `core/utils.c` | Dynamic arrays, string/IP/time helpers | libc |
 | `network/arp_scanner.c` | Discovery and classification | platform, utils |
-| `network/network_monitor.c` | Capture, dissection, `PacketRecord`, pcap writer | platform, utils, quic_sni |
-| `network/filter_engine.c` | Display-filter parser/evaluator | network_monitor |
-| `network/network_ids.c` | Signatures, flow/host state, scoring | network_monitor, platform |
+| `network/siphon.c` | Capture, dissection, `PacketRecord`, pcap writer | platform, utils, quic_sni |
+| `network/filter_engine.c` | Display-filter parser/evaluator | siphon |
+| `network/warden.c` | Signatures, flow/host state, scoring | siphon, platform |
 | `network/raw_inject.c` | Raw Ethernet/IP/UDP/TCP/ICMP frames | platform |
 | `network/arp_block.c` | ARP black-hole | raw_inject, platform |
-| `network/decider.c` | Rules, injection, iptables, observations | network_monitor, raw_inject, platform |
-| `portscan/port_scanner.c` | Port/service/version probes | platform, utils |
+| `network/arbiter.c` | Rules, injection, iptables, observations | siphon, raw_inject, platform |
+| `sonar/sonar.c` | Port/service/version probes | platform, utils |
 | `gui/gui_*.c` | Rendering and UI actions | gui_widgets, gui_internal, all engines |
 | `sentinel/sentinel_discovery.c` | Camera discovery and exclusion | sentinel_net, platform |
 | `sentinel/sentinel_vuln.c` | Fingerprint, probes, credential DB | sentinel_net |
@@ -625,13 +626,13 @@ The file-level dependency map was cross-checked against the generated repository
 
 ## 10. Limits and operational notes
 
-- **GUI port scanner is connect-only.** `port_scanner.c` contains raw scan modes, but the current GUI always calls the TCP connect path. Do not expect SYN/FIN/Xmas/UDP/idle scans from the interface.
-- **Decider needs an in-path position.** Without the ARP spoof/MITM started by `İZLE` or `AĞI İZLE`, only the local host's own traffic can be enforced through `INPUT`/`OUTPUT`.
+- **GUI port scanner is connect-only.** `sonar.c` contains raw scan modes, but the current GUI always calls the TCP connect path. Do not expect SYN/FIN/Xmas/UDP/idle scans from the interface.
+- **ARBITER needs an in-path position.** Without the ARP spoof/MITM started by `İZLE` or `AĞI İZLE`, only the local host's own traffic can be enforced through `INPUT`/`OUTPUT`.
 - **ARP black-hole is not a MITM.** It does not forward traffic; it only poisons ARP entries. Removal restores connectivity, and ARP entries also age out on their own.
 - **IDS needs a non-empty watchlist.** This applies to both GUI and headless mode. Empty scope means zero processed packets.
 - **Camera view requires ffmpeg and an access result.** The watch grid offers live view and snapshot only; recording code exists in the video module but is not exposed by the current UI. Decode is software-only in the GUI. Camera success depends on vendor, firmware, hardening, credentials and network segmentation.
 - **Firmware analysis is not decryption.** Encrypted/high-entropy images are reported as encrypted; the tool does not break encryption.
-- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, ARP black-hole, Decider and iptables are unavailable.
+- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, ARP black-hole, ARBITER and iptables are unavailable.
 - **No automated test suite.** Build and runtime verification are manual (sections 5.3 and 6.4).
 - **Warnings are expected.** The current GCC build emits warnings but is not built with `-Werror`.
 
@@ -639,4 +640,4 @@ The file-level dependency map was cross-checked against the generated repository
 
 ## 11. Legal
 
-BEAT System is intended for education and authorized security testing only. Using it against networks or devices you do not own, or do not have explicit permission to test, may be illegal. The user is solely responsible for compliance with applicable law and for any consequences of use.
+Ashwire is intended for education and authorized security testing only. Using it against networks or devices you do not own, or do not have explicit permission to test, may be illegal. The user is solely responsible for compliance with applicable law and for any consequences of use.

@@ -1,11 +1,11 @@
 /*
- * network_ids.c — Kural Tabanlı Ağ Saldırı Tespit Sistemi (IDS).
+ * warden.c — WARDEN Kural Tabanlı Ağ Saldırı Tespit Sistemi (IDS).
  * full_monitor paketlerini parse eder; eşik tabanlı kurallarla saldırı
  * tespiti yapar. Durum statik dizilerde (malloc yok) tutulur ve tek
  * mutex ile thread-safe çalışır.
  */
 
-#include "network_ids.h"
+#include "warden.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>

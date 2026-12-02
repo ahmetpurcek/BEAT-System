@@ -41,7 +41,7 @@
 #ifndef FILTER_ENGINE_H
 #define FILTER_ENGINE_H
 
-#include "network_monitor.h"
+#include "siphon.h"
 
 #ifdef __cplusplus
 extern "C" {

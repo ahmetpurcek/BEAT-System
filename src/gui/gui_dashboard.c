@@ -1,7 +1,7 @@
 /*
  * gui_dashboard.c — Dashboard, header, sekmeler, cihaz/panel cizimleri, capture
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
+ * Ashwire arayuz modulu.
  * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
@@ -27,7 +27,7 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh);
 static void draw_right_panel_logs(int rx, int ry, int rw, int rh);
 static void draw_right_panel_device(int rx, int ry, int rw, int rh);
 
-/* ========== Header (BEAT System HUD) ========== */
+/* ========== Header (ASHWIRE HUD) ========== */
 void draw_header(int W) {
   DrawRectangle(0, 0, W, 48, COLOR_HEADER_BG);
   DrawRectangle(0, 47, W, 1, COLOR_BORDER);
@@ -47,14 +47,14 @@ void draw_header(int W) {
 
   /* Marka: kalkan ikonu + baslik */
   draw_shield_icon(30, 23, 20, ui_alpha(COLOR_ACCENT, 40), COLOR_ACCENT);
-  DrawTextC("BEAT System", 46, 16, 16, COLOR_TEXT);
+  DrawTextC("ASHWIRE", 46, 16, 16, COLOR_TEXT);
 
   /* Saga yasli durum kumesi */
   char clock[16];
   time_now_hms(clock, sizeof(clock));
   int cw = ui_text_w(clock, 14);
 
-  /* Izleme durumu + baslat/durdur butonu (Alarm Merkezi'nden tasindi) */
+  /* Izleme durumu + baslat/durdur butonu (WARDEN'dan tasindi) */
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
   const char *stt = (g_ids.running && monitoring) ? "AKTİF İZLEME" : "PASIF";
@@ -116,8 +116,8 @@ void draw_tabs(int W) {
   DrawRectangle(0, y, W, 32, COLOR_HEADER_BG);
   DrawRectangle(0, y + 31, W, 1, ui_alpha(COLOR_BORDER, 120));
 
-  const char *labels[] = {"Dashboard", "Alarm Merkezi", "Paket İzleme",
-                            "Port Tarayıcı", "Decider", "SENTINEL"};
+  const char *labels[] = {"DASHBOARD", "WARDEN", "SIPHON",
+                            "SONAR", "ARBITER", "SENTINEL"};
   int tx = 12;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     /* Sabit ic bosluk: her yanda 20px (metin uzunlugundan bagimsiz). */
@@ -481,11 +481,11 @@ void draw_panel_dashboard(int W, int H) {
 
     if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_sel) {
-        /* Cihaz deselect — izleme Alarm Merkezi'nden yonetilir, burada durmaz */
+        /* Cihaz deselect — izleme header'dan yonetilir, burada durmaz */
         g_selected_device_ip[0] = '\0';
         g_selected_packet_num = -1;
       } else {
-        /* Baska cihaz secildi — izleme Alarm Merkezi'nden yonetilir, burada durmaz */
+        /* Baska cihaz secildi — izleme header'dan yonetilir, burada durmaz */
         strncpy(g_selected_device_ip, d->ip, MAX_IP_LEN - 1);
         g_scroll_device_detail = 0;
         g_selected_packet_num = -1;
@@ -593,7 +593,7 @@ void capture_stop_all(void) {
   g_capture_active_ip[0] = '\0';
   g_capture_all = 0;
   g_capture_iface[0] = '\0';
-  /* Paket Izleme akis kilidi pasif duruma doner, listeye yansir */
+  /* SIPHON akis kilidi pasif duruma doner, listeye yansir */
   g_nm_flow_paused = 0;
   g_nm_flow_dirty = 1;
 }

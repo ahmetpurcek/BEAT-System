@@ -3,7 +3,7 @@
  *
  * Kamera akisini GORUNMEZ bir ffmpeg alt-sureci ile cozup ham RGB kareleri
  * bir borudan okur ve raylib Texture2D'ye cevirir. Boylece goruntu harici bir
- * oynaticida/browserda degil, dogrudan BEAT arayuzu icinde cizilir
+ * oynaticida/browserda degil, dogrudan Ashwire arayuzu icinde cizilir
  * (meterpreter tarzi: tek pencere, gomulu goruntu).
  *
  * Tasarim:

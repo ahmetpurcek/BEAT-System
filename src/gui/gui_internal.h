@@ -11,12 +11,12 @@
 #include "gui.h"
 #include "arp_scanner.h"
 #include "filter_engine.h"
-#include "network_monitor.h"
-#include "network_ids.h"
+#include "siphon.h"
+#include "warden.h"
 #include "arp_block.h"
 #include "platform.h"
-#include "port_scanner.h"
-#include "decider.h"
+#include "sonar.h"
+#include "arbiter.h"
 #include "utils.h"
 #include "sentinel_discovery.h"
 #include "sentinel_access.h"
@@ -102,12 +102,12 @@ void draw_panel_dashboard(int W, int H);
 void capture_stop_all(void);
 void capture_start_all(void);
 void capture_start_for(const char *ip);
-void draw_panel_security(int W, int H);
+void draw_panel_warden(int W, int H);
 void dui_job_shutdown(void);
-void draw_panel_decider(int W, int H);
-void draw_panel_packets(int W, int H);
-void draw_panel_ports(int W, int H);
-void gui_portscan_cleanup(void);
+void draw_panel_arbiter(int W, int H);
+void draw_panel_siphon(int W, int H);
+void draw_panel_sonar(int W, int H);
+void gui_sonar_cleanup(void);
 void gui_init(int width, int height);
 void gui_cleanup(void);
 int gui_should_close(void);

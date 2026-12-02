@@ -245,7 +245,7 @@ static const FzSeed g_seeds[] = {
     /* --- RTSP --- */
     { "rtsp", "DESCRIBE",
       "DESCRIBE rtsp://{{S}}/ RTSP/1.0\r\nCSeq: {{N}}\r\n"
-      "Accept: application/sdp\r\nUser-Agent: BEAT-SENTINEL\r\n\r\n" },
+      "Accept: application/sdp\r\nUser-Agent: Ashwire-Sentinel\r\n\r\n" },
     { "rtsp", "SETUP_transport",
       "SETUP rtsp://{{S}}/track1 RTSP/1.0\r\nCSeq: {{N}}\r\n"
       "Transport: {{S}}\r\n\r\n" },

@@ -1,12 +1,12 @@
 /*
- * port_scanner.h — Stealth Advanced Port Scanner
+ * sonar.h — SONAR Stealth Advanced Port Scanner
  *
  * Çoklu hedef, nmap benzeri timing template (T0-T5), gerçek paket/saniye
  * pacing, decoy/MAC spoof/fragmentasyon ve tüm scan type'ların gerçek
  * implementasyonlarını tanımlar.
  */
-#ifndef PORT_SCANNER_H
-#define PORT_SCANNER_H
+#ifndef SONAR_H
+#define SONAR_H
 
 #include "platform.h"
 #include <stddef.h>
@@ -288,4 +288,4 @@ const char *portscan_timing_name(int level);
 /* Seçilen template'in çözülmüş değerlerini döndürür (GUI önizlemesi). */
 void        portscan_timing_preview(int level, StealthConfig *out);
 
-#endif /* PORT_SCANNER_H */
+#endif /* SONAR_H */

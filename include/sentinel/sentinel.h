@@ -68,7 +68,7 @@
 /*
  * sentinel.h — SENTINEL v2: Otonom Kamera Istismar Platformu Cekirdegi
  *
- * BEAT System'in kamera hattini (sentinel_discovery / sentinel_vuln /
+ * Ashwire'in kamera hattini (sentinel_discovery / sentinel_vuln /
  * sentinel_access / sentinel_video) BOZMADAN onun ustune kurulan faz motoru.
  *
  * Tasarim ilkeleri:

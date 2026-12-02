@@ -1,8 +1,8 @@
 /*
- * full_monitor.h — Full Packet Capture Engine (Wireshark-style)
+ * siphon.h — SIPHON Full Packet Capture Engine (Wireshark-style)
  */
-#ifndef NETWORK_MONITOR_H
-#define NETWORK_MONITOR_H
+#ifndef SIPHON_H
+#define SIPHON_H
 
 #include "platform.h"
 #include "arp_scanner.h"
@@ -10,9 +10,9 @@
 #define MAX_RAW_SIZE    512
 #define MAX_LAYERS      10
 
-/* ===== Decider (per-IP per-site bloklama) için yapısal alanlar =====
+/* ===== Arbiter (per-IP per-site bloklama) için yapısal alanlar =====
  * Uygulama katmanında görülen alan adı (domain) bu alanlarda YAPISAL olarak
- * taşınır; böylece hem GUI listeleri hem de decider motoru tek bir
+ * taşınır; böylece hem GUI listeleri hem de arbiter motoru tek bir
  * kaynaktan beslenir. (Eskiden yalnızca info string'ine gömülüyordu.) */
 #define MAX_DOMAIN_LEN  160   /* normalize edilmiş alan adı (küçük harf) */
 #define DNS_MSG_MAX     320   /* ham DNS başlığı + soru bölümü (sinkhole yanıtı) */
@@ -68,7 +68,7 @@ typedef struct {
     unsigned char raw_data[MAX_RAW_SIZE];
     int raw_len;
 
-    /* ---- Yapısal uygulama katmanı alan adı (decider) ---- */
+    /* ---- Yapısal uygulama katmanı alan adı (arbiter) ---- */
     char          app_domain[MAX_DOMAIN_LEN]; /* küçük harf, son nokta kırpılmış */
     unsigned char domain_kind;                /* DOMAIN_KIND_* */
 

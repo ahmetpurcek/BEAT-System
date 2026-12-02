@@ -14,7 +14,7 @@
  *   6. Frame taramasi: CRYPTO (0x06) -> TLS ClientHello -> SNI
  *
  * OpenSSL yoksa derleme cikarim yapamaz: quic_sni_available() 0 doner ve
- * decider motoru ICMP fallback'e duser.
+ * arbiter motoru ICMP fallback'e duser.
  */
 #include "quic_sni.h"
 

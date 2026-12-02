@@ -1,7 +1,7 @@
 /*
  * gui_app.c — uygulama yasam dongusu ve ana cizim dongusu
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
+ * Ashwire arayuz modulu.
  * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
@@ -17,7 +17,7 @@ void gui_init(int width, int height) {
 
   /* Pencere: boyutlandirilabilir + MSAA */
   SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
-  InitWindow(1280, 720, "BEAT System");
+  InitWindow(1280, 720, "Ashwire");
 
   /* FLAG_WINDOW_MAXIMIZED bayragi raylib'de güvenilir çalışmıyor;
    * MaximizeWindow() ile açıkça maximize ediyoruz. */
@@ -58,7 +58,7 @@ void gui_init(int width, int height) {
   /* TTF Font yukle ve yapilandir.
    * Yol calisma dizinine degil, calistirilabilir dosyanin konumuna gore
    * cozulur: boylece uygulama herhangi bir dizinden baslatilsa da
-   * (ornek: proje kokunden ./build/beat_system) ayni gorunumu verir. */
+   * (ornek: proje kokunden ./build/ashwire) ayni gorunumu verir. */
   {
     const char *app_dir = GetApplicationDirectory();
     const char *candidates[] = {
@@ -108,7 +108,7 @@ void gui_init(int width, int height) {
 }
 
 void gui_cleanup(void) {
-  gui_portscan_cleanup();
+  gui_sonar_cleanup();
   dui_job_shutdown();
   gui_camera_cleanup();
   if (g_custom_font.texture.id > 0)
@@ -212,17 +212,17 @@ void gui_draw(void) {
   case TAB_DASHBOARD:
     draw_panel_dashboard(V_WIDTH, V_HEIGHT);
     break;
-  case TAB_SECURITY:
-    draw_panel_security(V_WIDTH, V_HEIGHT);
+  case TAB_WARDEN:
+    draw_panel_warden(V_WIDTH, V_HEIGHT);
     break;
-  case TAB_PACKETS:
-    draw_panel_packets(V_WIDTH, V_HEIGHT);
+  case TAB_SIPHON:
+    draw_panel_siphon(V_WIDTH, V_HEIGHT);
     break;
-  case TAB_PORTS:
-    draw_panel_ports(V_WIDTH, V_HEIGHT);
+  case TAB_SONAR:
+    draw_panel_sonar(V_WIDTH, V_HEIGHT);
     break;
-  case TAB_DECIDER:
-    draw_panel_decider(V_WIDTH, V_HEIGHT);
+  case TAB_ARBITER:
+    draw_panel_arbiter(V_WIDTH, V_HEIGHT);
     break;
   case TAB_SENTINEL:
     draw_panel_sentinel(V_WIDTH, V_HEIGHT);

@@ -1,17 +1,17 @@
 /*
- * gui_decider.c — Decider (dui_*) arayuzu
+ * gui_arbiter.c — Arbiter (dui_*) arayuzu
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
+ * Ashwire arayuz modulu.
  * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
 #include "gui_internal.h"
 
-#define DEC_UI_SEL_MAX 128
+#define ARB_UI_SEL_MAX 128
 
 typedef struct {
-  char ip[DEC_IP_LEN];
-  char domain[DEC_DOMAIN_LEN];
+  char ip[ARB_IP_LEN];
+  char domain[ARB_DOMAIN_LEN];
 } DecUiOp;
 
 typedef struct {
@@ -29,18 +29,18 @@ typedef struct {
   volatile int skipped;
   volatile int failed;
   DecUiOp *ops;
-  char current[DEC_IP_LEN + DEC_DOMAIN_LEN + 8];
+  char current[ARB_IP_LEN + ARB_DOMAIN_LEN + 8];
   double started;
 } DecUiJob;
 
 /* ===== Modul durumu ===== */
 static int   g_dec_subtab = 0;             /* 0=blocklist 1=ratelimit 2=history */
-static char  g_dec_domain[DEC_DOMAIN_LEN] = {0};
+static char  g_dec_domain[ARB_DOMAIN_LEN] = {0};
 static int   g_dec_domain_active = 0;
-static int   g_dec_mode = DEC_MODE_BOTH;
-static char  g_dec_sinkhole[DEC_IP_LEN] = "0.0.0.0";
+static int   g_dec_mode = ARB_MODE_BOTH;
+static char  g_dec_sinkhole[ARB_IP_LEN] = "0.0.0.0";
 static int   g_dec_sinkhole_active = 0;
-static char  g_dec_sel_ips[DEC_UI_SEL_MAX][MAX_IP_LEN];
+static char  g_dec_sel_ips[ARB_UI_SEL_MAX][MAX_IP_LEN];
 static int   g_dec_sel_count = 0;
 static char  g_dec_ip_filter[64] = {0};
 static int   g_dec_ip_filter_active = 0;
@@ -48,8 +48,8 @@ static float g_dec_scroll_ips = 0;
 static char  g_dec_dom_filter[64] = {0};
 static int   g_dec_dom_filter_active = 0;
 static float g_dec_scroll_doms = 0;
-static char  g_dec_open_dom[DEC_DOMAIN_LEN] = {0};
-static char  g_dec_unb_ips[DEC_UI_SEL_MAX][MAX_IP_LEN];
+static char  g_dec_open_dom[ARB_DOMAIN_LEN] = {0};
+static char  g_dec_unb_ips[ARB_UI_SEL_MAX][MAX_IP_LEN];
 static int   g_dec_unb_count = 0;
 static char  g_dec_vis_filter[64] = {0};
 static int   g_dec_vis_filter_active = 0;
@@ -59,15 +59,15 @@ static int   g_dec_hist_open = 0;
 static float g_dec_hist_dd_scroll = 0;
 static char  g_dec_status[224] = {0};
 static double g_dec_status_ts = 0;
-static DeciderRule g_dec_rules_snap[DEC_MAX_RULES];
+static ArbiterRule g_dec_rules_snap[ARB_MAX_RULES];
 static int g_dec_snap_n = 0;
-static char g_dec_dom_list[DEC_MAX_RULES][DEC_DOMAIN_LEN];
+static char g_dec_dom_list[ARB_MAX_RULES][ARB_DOMAIN_LEN];
 static DecUiJob g_dec_job = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 /* ===== Rate Limiter sekmesi durumu =====
  * Secim icin blocklist ile AYNI g_dec_sel_ips / dui_sel_* deseni kullanilir;
  * burada yalnizca deger kutulari ve liste kaydirma durumu tutulur. */
-static DeciderRateLimitRule g_dec_rl_snap[DEC_RL_MAX];
+static ArbiterRateLimitRule g_dec_rl_snap[ARB_RL_MAX];
 static int   g_dec_rl_n = 0;
 static char  g_dec_rl_down[16] = "20";
 static char  g_dec_rl_up[16]   = "5";
@@ -173,7 +173,7 @@ static int dui_sel_has(const char *ip) {
 
 static int dui_sel_add(const char *ip) {
   if (!ip || !ip[0] || dui_sel_has(ip)) return 0;
-  if (g_dec_sel_count >= DEC_UI_SEL_MAX) return -1;
+  if (g_dec_sel_count >= ARB_UI_SEL_MAX) return -1;
   strncpy(g_dec_sel_ips[g_dec_sel_count], ip, MAX_IP_LEN - 1);
   g_dec_sel_ips[g_dec_sel_count][MAX_IP_LEN - 1] = '\0';
   g_dec_sel_count++;
@@ -204,7 +204,7 @@ static void dui_unb_toggle(const char *ip) {
     g_dec_unb_count--;
     return;
   }
-  if (g_dec_unb_count >= DEC_UI_SEL_MAX) return;
+  if (g_dec_unb_count >= ARB_UI_SEL_MAX) return;
   strncpy(g_dec_unb_ips[g_dec_unb_count], ip, MAX_IP_LEN - 1);
   g_dec_unb_ips[g_dec_unb_count][MAX_IP_LEN - 1] = '\0';
   g_dec_unb_count++;
@@ -228,10 +228,10 @@ static int dui_sel_count_cur(void) {
 }
 
 static int dui_snap_rules(void) {
-  int n = 0, rc = decider_rule_count();
-  if (rc > DEC_MAX_RULES) rc = DEC_MAX_RULES;
-  for (int i = 0; i < rc && n < DEC_MAX_RULES; i++)
-    if (decider_get_rule(i, &g_dec_rules_snap[n]) == 0) n++;
+  int n = 0, rc = arbiter_rule_count();
+  if (rc > ARB_MAX_RULES) rc = ARB_MAX_RULES;
+  for (int i = 0; i < rc && n < ARB_MAX_RULES; i++)
+    if (arbiter_get_rule(i, &g_dec_rules_snap[n]) == 0) n++;
   g_dec_snap_n = n;
   return n;
 }
@@ -262,11 +262,11 @@ static int dui_dom_list_build(void) {
     for (int k = 0; k < c; k++)
       if (strcmp(g_dec_dom_list[k], g_dec_rules_snap[i].domain) == 0) { f = 1; break; }
     if (f) continue;
-    strncpy(g_dec_dom_list[c], g_dec_rules_snap[i].domain, DEC_DOMAIN_LEN - 1);
-    g_dec_dom_list[c][DEC_DOMAIN_LEN - 1] = '\0';
+    strncpy(g_dec_dom_list[c], g_dec_rules_snap[i].domain, ARB_DOMAIN_LEN - 1);
+    g_dec_dom_list[c][ARB_DOMAIN_LEN - 1] = '\0';
     c++;
   }
-  qsort(g_dec_dom_list, (size_t)c, DEC_DOMAIN_LEN, dui_cmp_str);
+  qsort(g_dec_dom_list, (size_t)c, ARB_DOMAIN_LEN, dui_cmp_str);
   return c;
 }
 
@@ -281,8 +281,8 @@ static void *dui_job_worker(void *arg) {
     pthread_mutex_unlock(&j->lock);
 
     if (j->op == 0) {
-      int existed = (decider_find_rule(o->ip, o->domain) >= 0);
-      int r = decider_add_rule(o->ip, o->domain, j->mode);
+      int existed = (arbiter_find_rule(o->ip, o->domain) >= 0);
+      int r = arbiter_add_rule(o->ip, o->domain, j->mode);
       if (r >= 0) {
         if (existed) __sync_add_and_fetch(&j->skipped, 1);
         else __sync_add_and_fetch(&j->ok, 1);
@@ -290,9 +290,9 @@ static void *dui_job_worker(void *arg) {
         __sync_add_and_fetch(&j->failed, 1);
       }
     } else {
-      int idx = decider_find_rule(o->ip, o->domain);
+      int idx = arbiter_find_rule(o->ip, o->domain);
       if (idx >= 0) {
-        if (decider_remove_rule(idx) == 0)
+        if (arbiter_remove_rule(idx) == 0)
           __sync_add_and_fetch(&j->ok, 1);
         else
           __sync_add_and_fetch(&j->failed, 1);
@@ -384,7 +384,7 @@ static int dui_do_ban(void) {
     dui_status_set("Islem suruyor, bitmesini bekleyin.");
     return -1;
   }
-  char dom[DEC_DOMAIN_LEN];
+  char dom[ARB_DOMAIN_LEN];
   strncpy(dom, g_dec_domain, sizeof(dom) - 1);
   dom[sizeof(dom) - 1] = '\0';
   dui_trim(dom);
@@ -398,8 +398,8 @@ static int dui_do_ban(void) {
     dui_status_set("Soldaki listeden en az bir IP isaretleyin.");
     return -1;
   }
-  if (decider_rule_count() >= DEC_MAX_RULES) {
-    dui_statusf("Kural siniri dolu (%d).", DEC_MAX_RULES);
+  if (arbiter_rule_count() >= ARB_MAX_RULES) {
+    dui_statusf("Kural siniri dolu (%d).", ARB_MAX_RULES);
     return -1;
   }
 
@@ -412,15 +412,15 @@ static int dui_do_ban(void) {
   for (int i = 0; i < g_mon_count && k < nip; i++) {
     const char *ip = g_mon_ips[i];
     if (!dui_sel_has(ip)) continue;
-    strncpy(ops[k].ip, ip, DEC_IP_LEN - 1);
-    ops[k].ip[DEC_IP_LEN - 1] = '\0';
-    strncpy(ops[k].domain, dom, DEC_DOMAIN_LEN - 1);
-    ops[k].domain[DEC_DOMAIN_LEN - 1] = '\0';
+    strncpy(ops[k].ip, ip, ARB_IP_LEN - 1);
+    ops[k].ip[ARB_IP_LEN - 1] = '\0';
+    strncpy(ops[k].domain, dom, ARB_DOMAIN_LEN - 1);
+    ops[k].domain[ARB_DOMAIN_LEN - 1] = '\0';
     k++;
   }
   if (dui_job_launch(ops, k, 0, g_dec_mode) == 0) {
-    strncpy(g_dec_open_dom, dom, DEC_DOMAIN_LEN - 1);
-    g_dec_open_dom[DEC_DOMAIN_LEN - 1] = '\0';
+    strncpy(g_dec_open_dom, dom, ARB_DOMAIN_LEN - 1);
+    g_dec_open_dom[ARB_DOMAIN_LEN - 1] = '\0';
     g_dec_domain[0] = '\0';
   }
   return 0;
@@ -441,10 +441,10 @@ static int dui_do_unban(void) {
     return -1;
   }
   for (int i = 0; i < g_dec_unb_count; i++) {
-    strncpy(ops[i].ip, g_dec_unb_ips[i], DEC_IP_LEN - 1);
-    ops[i].ip[DEC_IP_LEN - 1] = '\0';
-    strncpy(ops[i].domain, g_dec_open_dom, DEC_DOMAIN_LEN - 1);
-    ops[i].domain[DEC_DOMAIN_LEN - 1] = '\0';
+    strncpy(ops[i].ip, g_dec_unb_ips[i], ARB_IP_LEN - 1);
+    ops[i].ip[ARB_IP_LEN - 1] = '\0';
+    strncpy(ops[i].domain, g_dec_open_dom, ARB_DOMAIN_LEN - 1);
+    ops[i].domain[ARB_DOMAIN_LEN - 1] = '\0';
   }
   int n = g_dec_unb_count;
   if (dui_job_launch(ops, n, 1, g_dec_mode) == 0) g_dec_unb_count = 0;
@@ -456,12 +456,12 @@ static void dui_remove_one(const char *ip, const char *domain) {
     dui_status_set("Islem suruyor, bitmesini bekleyin.");
     return;
   }
-  int idx = decider_find_rule(ip, domain);
+  int idx = arbiter_find_rule(ip, domain);
   if (idx < 0) {
     dui_status_set("Kural bulunamadi.");
     return;
   }
-  if (decider_remove_rule(idx) == 0)
+  if (arbiter_remove_rule(idx) == 0)
     dui_statusf("%s -> %s kaldirildi.", domain, ip);
   else
     dui_status_set("Kural kaldirilamadi.");
@@ -529,7 +529,7 @@ static void dui_draw_clipped(const char *text, int x, int y, int maxw,
     DrawTextC(text, x, y, size, color);
     return;
   }
-  char b[DEC_DOMAIN_LEN];
+  char b[ARB_DOMAIN_LEN];
   strncpy(b, text, sizeof(b) - 1);
   b[sizeof(b) - 1] = '\0';
   while (b[0] && ui_text_w(b, size) + ui_text_w("...", size) > maxw) {
@@ -537,7 +537,7 @@ static void dui_draw_clipped(const char *text, int x, int y, int maxw,
     if (n <= 1) break;
     b[n - 1] = '\0';
   }
-  char out[DEC_DOMAIN_LEN + 4];
+  char out[ARB_DOMAIN_LEN + 4];
   snprintf(out, sizeof(out), "%s...", b);
   DrawTextC(out, x, y, size, color);
 }
@@ -688,7 +688,7 @@ static void dui_draw_ip_list(int x, int y, int w, int h) {
       yy += 26;
     } else {
       for (int k = 0; k < g_dec_snap_n; k++) {
-        DeciderRule r = g_dec_rules_snap[k];
+        ArbiterRule r = g_dec_rules_snap[k];
         if (strcmp(r.ip, ip) != 0) continue;
         Rectangle sr2 = {(float)(x + 16), (float)yy, (float)(w - 30), 24};
         int h2 = CheckCollisionPointRec(GetMousePosition(), sr2);
@@ -812,8 +812,8 @@ static void dui_draw_dom_list(int x, int y, int w, int h) {
           g_dec_unb_count = 0;
         }
       } else {
-        strncpy(g_dec_open_dom, d, DEC_DOMAIN_LEN - 1);
-        g_dec_open_dom[DEC_DOMAIN_LEN - 1] = '\0';
+        strncpy(g_dec_open_dom, d, ARB_DOMAIN_LEN - 1);
+        g_dec_open_dom[ARB_DOMAIN_LEN - 1] = '\0';
         g_dec_unb_count = 0;
       }
     }
@@ -823,7 +823,7 @@ static void dui_draw_dom_list(int x, int y, int w, int h) {
 
     const char *joker_ip = NULL;
     for (int k = 0; k < g_dec_snap_n; k++) {
-      DeciderRule r = g_dec_rules_snap[k];
+      ArbiterRule r = g_dec_rules_snap[k];
       if (strcmp(r.domain, d) != 0) continue;
 
       if (strcmp(r.ip, "*") == 0) {
@@ -842,8 +842,8 @@ static void dui_draw_dom_list(int x, int y, int w, int h) {
         /* Secim yapilan site aktif domain olur: coklu genisleme acikken
          * "KALDIR" dugmesi her zaman dogru siteye uygulanir. */
         if (strcmp(g_dec_open_dom, d) != 0) {
-          strncpy(g_dec_open_dom, d, DEC_DOMAIN_LEN - 1);
-          g_dec_open_dom[DEC_DOMAIN_LEN - 1] = '\0';
+          strncpy(g_dec_open_dom, d, ARB_DOMAIN_LEN - 1);
+          g_dec_open_dom[ARB_DOMAIN_LEN - 1] = '\0';
           g_dec_unb_count = 0;
         }
         dui_unb_toggle(r.ip);
@@ -896,7 +896,7 @@ static void dui_draw_blocklist(int x, int y, int w, int h) {
 
   /* --- Ayar seridi --- */
   DrawTextC("Mod:", x + 4, y + 11, 10, COLOR_TEXT_SEC);
-  int modes[3] = {DEC_MODE_SINKHOLE, DEC_MODE_RST, DEC_MODE_BOTH};
+  int modes[3] = {ARB_MODE_SINKHOLE, ARB_MODE_RST, ARB_MODE_BOTH};
   const char *mlab[3] = {"DNS", "RST", "Ikisi"};
   for (int m = 0; m < 3; m++) {
     Rectangle r = {(float)(x + 42 + m * 62), (float)y, 58, 24};
@@ -926,7 +926,7 @@ static void dui_draw_blocklist(int x, int y, int w, int h) {
   }
   if (GuiTextBox(sbox, g_dec_sinkhole, (int)sizeof(g_dec_sinkhole),
                  g_dec_sinkhole_active != 0))
-    decider_set_sinkhole_ip(g_dec_sinkhole);
+    arbiter_set_sinkhole_ip(g_dec_sinkhole);
 
   /* --- Iki liste --- */
   int lw = (w - 8) * 44 / 100;
@@ -1017,7 +1017,7 @@ static void dui_draw_blocklist(int x, int y, int w, int h) {
  *  Toplu uygulama/kaldirma tek aksiyonla yapilir.
  * ------------------------------------------------------------------ */
 
-static int dui_rl_find(const char *ip, DeciderRateLimitRule *out) {
+static int dui_rl_find(const char *ip, ArbiterRateLimitRule *out) {
   for (int i = 0; i < g_dec_rl_n; i++) {
     if (strcmp(g_dec_rl_snap[i].target_ip, ip) != 0) continue;
     if (out) *out = g_dec_rl_snap[i];
@@ -1033,12 +1033,12 @@ static void dui_rl_fmt(char *out, size_t n, int kbps) {
 
 static const char *dui_rl_err_short(int code) {
   switch (code) {
-  case DEC_RL_ERR_TC:       return "tc yok";
-  case DEC_RL_ERR_IPTABLES: return "iptables yok";
-  case DEC_RL_ERR_IFACE:    return "arayuz yok";
-  case DEC_RL_ERR_IFB:      return "ifb yok";
-  case DEC_RL_ERR_ARGS:     return "gecersiz IP";
-  case DEC_RL_ERR_FULL:     return "tablo dolu";
+  case ARB_RL_ERR_TC:       return "tc yok";
+  case ARB_RL_ERR_IPTABLES: return "iptables yok";
+  case ARB_RL_ERR_IFACE:    return "arayuz yok";
+  case ARB_RL_ERR_IFB:      return "ifb yok";
+  case ARB_RL_ERR_ARGS:     return "gecersiz IP";
+  case ARB_RL_ERR_FULL:     return "tablo dolu";
   default:                  return "hata";
   }
 }
@@ -1063,10 +1063,10 @@ static int dui_rl_input_kbps(const char *txt) {
 /* Secili IP'lerden limiti olanlarin sayisi (KALDIR dugmesi icin). */
 static int dui_rl_sel_limited(void) {
   int n = 0;
-  DeciderRateLimitRule r;
+  ArbiterRateLimitRule r;
   for (int i = 0; i < g_mon_count; i++) {
     if (!dui_sel_has(g_mon_ips[i])) continue;
-    if (decider_ratelimit_get(g_mon_ips[i], &r) &&
+    if (arbiter_ratelimit_get(g_mon_ips[i], &r) &&
         (r.down_kbps > 0 || r.up_kbps > 0)) n++;
   }
   return n;
@@ -1080,37 +1080,37 @@ static void dui_rl_apply_selected(void) {
     return;
   }
 
-  const char *ips[DEC_UI_SEL_MAX];
+  const char *ips[ARB_UI_SEL_MAX];
   int n = 0;
-  for (int i = 0; i < g_mon_count && n < DEC_UI_SEL_MAX; i++)
+  for (int i = 0; i < g_mon_count && n < ARB_UI_SEL_MAX; i++)
     if (dui_sel_has(g_mon_ips[i])) ips[n++] = g_mon_ips[i];
   if (n == 0) {
     dui_status_set("Once soldaki listeden IP isaretleyin.");
     return;
   }
 
-  int rc = decider_ratelimit_apply_bulk(ips, n, dk, uk);
-  if (rc == DEC_RL_OK)
+  int rc = arbiter_ratelimit_apply_bulk(ips, n, dk, uk);
+  if (rc == ARB_RL_OK)
     dui_statusf("%d IP'ye uygulandi: indirme %.1f / yukleme %.1f Mbit",
                 n, dk / 1000.0, uk / 1000.0);
   else
-    dui_statusf("rate limit uygulanamadi: %s", decider_ratelimit_strerror(rc));
+    dui_statusf("rate limit uygulanamadi: %s", arbiter_ratelimit_strerror(rc));
 }
 
 static void dui_rl_remove_selected(void) {
-  const char *ips[DEC_UI_SEL_MAX];
+  const char *ips[ARB_UI_SEL_MAX];
   int n = 0;
-  DeciderRateLimitRule r;
-  for (int i = 0; i < g_mon_count && n < DEC_UI_SEL_MAX; i++) {
+  ArbiterRateLimitRule r;
+  for (int i = 0; i < g_mon_count && n < ARB_UI_SEL_MAX; i++) {
     if (!dui_sel_has(g_mon_ips[i])) continue;
-    if (!decider_ratelimit_get(g_mon_ips[i], &r)) continue;
+    if (!arbiter_ratelimit_get(g_mon_ips[i], &r)) continue;
     ips[n++] = g_mon_ips[i];
   }
   if (n == 0) {
     dui_status_set("Secili IP'lerde limit yok.");
     return;
   }
-  decider_ratelimit_remove_bulk(ips, n);
+  arbiter_ratelimit_remove_bulk(ips, n);
   dui_statusf("%d IP'den rate limit kaldirildi.", n);
 }
 
@@ -1118,9 +1118,9 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
   int mclick = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
   char b[256], r1[32], r2[32];
 
-  /* Tablo kopyasi: decider_ratelimit_list kilit altinda kopyalar. */
+  /* Tablo kopyasi: arbiter_ratelimit_list kilit altinda kopyalar. */
   int total_rules = 0;
-  g_dec_rl_n = decider_ratelimit_list(g_dec_rl_snap, DEC_RL_MAX, &total_rules);
+  g_dec_rl_n = arbiter_ratelimit_list(g_dec_rl_snap, ARB_RL_MAX, &total_rules);
 
   int nsel = dui_sel_count_cur();
   int nlim = dui_rl_sel_limited();
@@ -1259,7 +1259,7 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
     DrawTextC(ip, (int)row.x + 34, (int)row.y + 10, 11,
               sel ? COLOR_TEXT : COLOR_TEXT_SEC);
 
-    DeciderRateLimitRule rl;
+    ArbiterRateLimitRule rl;
     int has = dui_rl_find(ip, &rl);
     if (has && rl.error != 0) {
       dui_rl_badge(x + w - 18, yy + 15, dui_rl_err_short(rl.error), COLOR_RED);
@@ -1306,7 +1306,7 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
 
 typedef struct {
   char ip[MAX_IP_LEN];
-  char domain[DEC_DOMAIN_LEN];
+  char domain[ARB_DOMAIN_LEN];
   int  shown;                  /* gosterilen olay sayisi (20, 40, ...) */
 } DecUiExp;
 
@@ -1314,8 +1314,8 @@ static DecUiExp g_dec_exp[DUI_EXP_MAX];
 static int      g_dec_exp_count = 0;
 
 /* Son karedeki satir geometrisi (giris isleme icin; obs indeksiyle). */
-static int g_dec_hrow[DEC_OBS_MAX];
-static int g_dec_hrow_rh[DEC_OBS_MAX];
+static int g_dec_hrow[ARB_OBS_MAX];
+static int g_dec_hrow_rh[ARB_OBS_MAX];
 
 static int dui_exp_find(const char *ip, const char *domain) {
   for (int i = 0; i < g_dec_exp_count; i++)
@@ -1391,7 +1391,7 @@ static void dui_blk_dom_toggle(const char *d) { blk_exp_toggle("", d); }
 static void dui_exp_more(const char *ip, const char *domain) {
   int i = dui_exp_find(ip, domain);
   if (i < 0) return;
-  if (g_dec_exp[i].shown < DECIDER_OBS_EVENT_CAP)
+  if (g_dec_exp[i].shown < ARBITER_OBS_EVENT_CAP)
     g_dec_exp[i].shown += DUI_EXP_STEP;
 }
 
@@ -1429,20 +1429,20 @@ static void dui_obs_time(char *out, size_t n, time_t ts) {
     strftime(out, n, "%d.%m %H:%M", &tv);
 }
 
-static const char *dui_obs_method_label(DeciderObsMethod m) {
+static const char *dui_obs_method_label(ArbiterObsMethod m) {
   switch (m) {
-  case DECIDER_OBS_METHOD_DNS:  return "DNS sorgusu";
-  case DECIDER_OBS_METHOD_QUIC: return "QUIC";
-  case DECIDER_OBS_METHOD_SNI:
+  case ARBITER_OBS_METHOD_DNS:  return "DNS sorgusu";
+  case ARBITER_OBS_METHOD_QUIC: return "QUIC";
+  case ARBITER_OBS_METHOD_SNI:
   default:                      return "TLS SNI";
   }
 }
 
-static Color dui_obs_method_color(DeciderObsMethod m) {
+static Color dui_obs_method_color(ArbiterObsMethod m) {
   switch (m) {
-  case DECIDER_OBS_METHOD_DNS:  return COLOR_CYAN;
-  case DECIDER_OBS_METHOD_QUIC: return COLOR_AMBER;
-  case DECIDER_OBS_METHOD_SNI:
+  case ARBITER_OBS_METHOD_DNS:  return COLOR_CYAN;
+  case ARBITER_OBS_METHOD_QUIC: return COLOR_AMBER;
+  case ARBITER_OBS_METHOD_SNI:
   default:                      return COLOR_GREEN;
   }
 }
@@ -1452,12 +1452,12 @@ static void dui_exp_draw(int x, int w, int row_y, const char *ip,
                          const char *domain) {
   int dy = row_y + 22;
   int shown = dui_exp_shown(ip, domain);
-  int lim = shown < DECIDER_OBS_EVENT_CAP ? shown : DECIDER_OBS_EVENT_CAP;
+  int lim = shown < ARBITER_OBS_EVENT_CAP ? shown : ARBITER_OBS_EVENT_CAP;
   if (lim <= 0) lim = DUI_EXP_STEP;
 
-  DeciderObsEvent ev[DECIDER_OBS_EVENT_CAP];
+  ArbiterObsEvent ev[ARBITER_OBS_EVENT_CAP];
   int stored = 0, hits = 0;
-  decider_obs_events(ip, domain, ev, lim, &stored, &hits);
+  arbiter_obs_events(ip, domain, ev, lim, &stored, &hits);
   int rows = dui_exp_rows(shown, stored);
   int dh = dui_exp_detail_h(stored, shown, hits);
 
@@ -1515,7 +1515,7 @@ static void dui_draw_history(int x, int y, int w, int h) {
 
   if (dui_mini_button((Rectangle){x + w - 66, y + 9, 54, 18}, "Temizle",
                        COLOR_TEXT_DIM, 1)) {
-    decider_clear_observations();
+    arbiter_clear_observations();
     dui_exp_clear();
     dui_status_set("Gozlem listesi temizlendi.");
   }
@@ -1534,11 +1534,11 @@ static void dui_draw_history(int x, int y, int w, int h) {
     }
   }
 
-  /* DeciderObs artik IP+domain basina 64 olaylik ring buffer tasiyor
+  /* ArbiterObs artik IP+domain basina 64 olaylik ring buffer tasiyor
    * (~4 KB/kayit). 2048 kayit stack'e sigmaz; tek kopya statik tutulur ve
-   * decider_observations() yalnizca ozet alanlari doldurur. */
-  static DeciderObs obs[DEC_OBS_MAX];
-  int n = decider_observations(obs, DEC_OBS_MAX);
+   * arbiter_observations() yalnizca ozet alanlari doldurur. */
+  static ArbiterObs obs[ARB_OBS_MAX];
+  int n = arbiter_observations(obs, ARB_OBS_MAX);
 
   const char *cur = (g_dec_hist_sel == 0) ? "Tum IP'ler"
                                         : g_mon_ips[g_dec_hist_sel - 1];
@@ -1601,7 +1601,7 @@ static void dui_draw_history(int x, int y, int w, int h) {
     int rh = 22;
     if (dui_exp_has(obs[i].ip, obs[i].domain)) {
       int stored = 0, hits = 0;
-      decider_obs_events(obs[i].ip, obs[i].domain, NULL, 0, &stored, &hits);
+      arbiter_obs_events(obs[i].ip, obs[i].domain, NULL, 0, &stored, &hits);
       rh += dui_exp_detail_h(stored, dui_exp_shown(obs[i].ip, obs[i].domain), hits);
     }
     content_h += (float)rh;
@@ -1649,7 +1649,7 @@ static void dui_draw_history(int x, int y, int w, int h) {
     int ry = yy;
     int open = dui_exp_has(obs[i].ip, obs[i].domain);
     int stored = 0, hits = 0;
-    if (open) decider_obs_events(obs[i].ip, obs[i].domain, NULL, 0, &stored, &hits);
+    if (open) arbiter_obs_events(obs[i].ip, obs[i].domain, NULL, 0, &stored, &hits);
     int rh = 22 + (open ? dui_exp_detail_h(stored,
                                            dui_exp_shown(obs[i].ip, obs[i].domain),
                                            hits)
@@ -1664,7 +1664,7 @@ static void dui_draw_history(int x, int y, int w, int h) {
         dui_exp_toggle(obs[i].ip, obs[i].domain);
         open = dui_exp_has(obs[i].ip, obs[i].domain);
         if (open)
-          decider_obs_events(obs[i].ip, obs[i].domain, NULL, 0, &stored, &hits);
+          arbiter_obs_events(obs[i].ip, obs[i].domain, NULL, 0, &stored, &hits);
         rh = 22 + (open ? dui_exp_detail_h(stored,
                                            dui_exp_shown(obs[i].ip, obs[i].domain),
                                            hits)
@@ -1726,10 +1726,10 @@ static void dui_draw_history(int x, int y, int w, int h) {
                          blocked ? COLOR_AMBER : COLOR_RED,
                          !g_dec_job.thread_live)) {
       if (blocked) {
-        decider_unblock_observed(obs[i].ip, obs[i].domain);
+        arbiter_unblock_observed(obs[i].ip, obs[i].domain);
         dui_statusf("%s -> %s acildi.", obs[i].domain, obs[i].ip);
       } else {
-        decider_block_observed(obs[i].ip, obs[i].domain, g_dec_mode);
+        arbiter_block_observed(obs[i].ip, obs[i].domain, g_dec_mode);
         dui_statusf("%s -> %s bloklandi.", obs[i].domain, obs[i].ip);
       }
     }
@@ -1791,7 +1791,7 @@ static void dui_draw_history(int x, int y, int w, int h) {
 }
 
 /* ------------------------------------------------------------------ */
-void draw_panel_decider(int W, int H) {
+void draw_panel_arbiter(int W, int H) {
   dui_job_reap();
   dui_prune_sel();
 
@@ -1808,9 +1808,9 @@ void draw_panel_decider(int W, int H) {
     g_dec_rl_up_active = 0;
   }
 
-  int en = decider_is_enabled();
+  int en = arbiter_is_enabled();
   char b[96];
-  snprintf(b, sizeof(b), "%d kural", decider_rule_count());
+  snprintf(b, sizeof(b), "%d kural", arbiter_rule_count());
   DrawTextC(b, W - 200, y0 + 8, 9, COLOR_TEXT_SEC);
   draw_led((float)(W - 128), (float)(y0 + 13), 3.0f,
            en ? COLOR_GREEN : COLOR_RED, en);
@@ -1818,8 +1818,8 @@ void draw_panel_decider(int W, int H) {
             en ? COLOR_GREEN : COLOR_TEXT_DIM);
   if (dui_mini_button((Rectangle){(float)(W - 66), (float)(y0 + 4), 50, 18},
                        en ? "Kapat" : "Ac", en ? COLOR_RED : COLOR_GREEN, 1)) {
-    decider_set_enabled(!en);
-    dui_status_set(en ? "Decider kapatildi." : "Decider acildi.");
+    arbiter_set_enabled(!en);
+    dui_status_set(en ? "Arbiter kapatildi." : "Arbiter acildi.");
   }
 
   int py = y0 + 34;

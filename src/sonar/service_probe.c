@@ -354,7 +354,7 @@ static int sp_http_probe(const char *ip, int port, int tmo,
     int n = snprintf(req, sizeof(req),
                      "GET / HTTP/1.0\r\n"
                      "Host: %s\r\n"
-                     "User-Agent: BEAT-System/1.0\r\n"
+                     "User-Agent: Ashwire/1.0\r\n"
                      "Accept: */*\r\n"
                      "Connection: close\r\n\r\n", ip);
     if (n <= 0 || n >= (int)sizeof(req)) { close(fd); return 0; }
@@ -1041,7 +1041,7 @@ static int sp_smtp_extras(const char *ip, int port, int tmo,
     int n = sp_read(fd, buf, sizeof(buf), tmo, 120);
     if (n <= 0) { close(fd); return 0; }
 
-    if (sp_send_all(fd, "EHLO beat.local\r\n", 17) >= 0) {
+    if (sp_send_all(fd, "EHLO ashwire.local\r\n", 20) >= 0) {
         char ebuf[4096];
         int en = sp_read(fd, ebuf, sizeof(ebuf), tmo, 120);
         if (en > 0 && sp_contains_ci(ebuf, "AUTH"))
@@ -1060,7 +1060,7 @@ static int sp_rtsp_probe(const char *ip, int port, int tmo,
     char req[256];
     int n = snprintf(req, sizeof(req),
                      "OPTIONS rtsp://%s:%d/ RTSP/1.0\r\n"
-                     "CSeq: 1\r\nUser-Agent: BEAT-System/1.0\r\n\r\n",
+                     "CSeq: 1\r\nUser-Agent: Ashwire/1.0\r\n\r\n",
                      ip, port);
     if (n <= 0 || sp_send_all(fd, req, n) < 0) { close(fd); return 0; }
 

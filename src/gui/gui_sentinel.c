@@ -1,7 +1,7 @@
 /*
  * gui_sentinel.c — SENTINEL v2 sekmesi + kamera listesi/izleme hatlari
  *
- * src/gui.c'den bolunen BEAT System arayuz modulu.
+ * Ashwire arayuz modulu.
  * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
@@ -574,10 +574,10 @@ static void sn_clip(const char *in, char *out, int olen, int maxw, int size) {
   }
 }
 
-/* Alt sekme cubugu — SENTINEL Kameralar / Izleme / Motor.
- * Ortak subtab_bar() bileseni kullanilir (Decider ile ayni gorunum). */
+/* Alt sekme cubugu — SENTINEL CAMERAS / LIVE / AUDIT.
+ * Ortak subtab_bar() bileseni kullanilir (ARBITER ile ayni gorunum). */
 static void sn_subtab_bar(int y0) {
-  const char *lbl[] = { "KAMERALAR", "İZLEME", "MOTOR" };
+  const char *lbl[] = { "CAMERAS", "LIVE", "AUDIT" };
   Color clr[] = { COLOR_GREEN, COLOR_ACCENT, COLOR_AMBER };
   int hit = subtab_bar(16, y0, lbl, clr, SN_SUB_COUNT, (int)g_sn_sub);
   if (hit >= 0) g_sn_sub = (SnSubTab)hit;
@@ -891,7 +891,7 @@ static void sn_draw_engine(int W, int py, int panel_h) {
 
   int x = lx + 14, cw = lw - 28;
   int y = py + 12;
-  DrawTextC("SENTINEL MOTORU", x, y, 12, COLOR_RED);
+  DrawTextC("SENTINEL AUDIT", x, y, 12, COLOR_RED);
   DrawTextC("v" SN_VERSION, x + cw - 30, y + 1, 9, COLOR_TEXT_DIM);
   y += 22;
 

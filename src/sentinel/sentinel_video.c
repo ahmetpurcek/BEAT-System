@@ -370,7 +370,7 @@ static int vs_spawn(VideoStream *vs, VideoDecodeMode mode, int tcp, const char *
     if (pipe(p) != 0) return -1;
 
     /* PID'e ozel log yolu: baska bir surecin/kullanicinin eski logu okunmasin */
-    snprintf(vs->logpath, sizeof(vs->logpath), "/tmp/beat-vs-%d-%d.log",
+    snprintf(vs->logpath, sizeof(vs->logpath), "/tmp/ashwire-vs-%d-%d.log",
              (int)getpid(), vs->slot);
     int efd = open(vs->logpath, O_RDWR | O_CREAT | O_TRUNC, 0600);
 

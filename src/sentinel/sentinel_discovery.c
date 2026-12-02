@@ -728,7 +728,7 @@ static int rtsp_probe(const char *ip, int port, CameraDevice *cam) {
     char req[256];
     snprintf(req, sizeof(req),
              "OPTIONS rtsp://%s:%d/ RTSP/1.0\r\nCSeq: 1\r\n"
-             "User-Agent: BEAT-System/1.0\r\n\r\n", ip, port);
+             "User-Agent: Ashwire/1.0\r\n\r\n", ip, port);
     sock_send_all(fd, req, (int)strlen(req), 350);
 
     char buf[3072];
@@ -749,7 +749,7 @@ static int rtsp_probe(const char *ip, int port, CameraDevice *cam) {
             snprintf(req, sizeof(req),
                      "DESCRIBE rtsp://%s:%d%s RTSP/1.0\r\nCSeq: 2\r\n"
                      "Accept: application/sdp\r\n"
-                     "User-Agent: BEAT-System/1.0\r\n\r\n", ip, port, auth_paths[ap]);
+                     "User-Agent: Ashwire/1.0\r\n\r\n", ip, port, auth_paths[ap]);
             sock_send_all(dfd, req, (int)strlen(req), 350);
             char dbuf[2048];
             int dn = sock_recv_str(dfd, dbuf, sizeof(dbuf), 1500);
@@ -815,7 +815,7 @@ static int http_get_probe(const char *ip, int port, const char *path, CameraDevi
 
     char req[320];
     snprintf(req, sizeof(req),
-             "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: BEAT-System/1.0\r\n"
+             "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: Ashwire/1.0\r\n"
              "Connection: close\r\n\r\n", path, ip);
     sock_send_all(fd, req, (int)strlen(req), 350);
 

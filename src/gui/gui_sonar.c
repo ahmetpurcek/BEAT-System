@@ -1,5 +1,5 @@
 /*
- * gui_portscan.c — Port Tarayıcı paneli
+ * gui_sonar.c — SONAR port/servis tarayıcı paneli
  *
  * Yeni backend (çoklu hedef, T0-T5, gerçek pacing, decoy/MAC spoof,
  * fragmentasyon, IP proto) için yeniden tasarlandı.
@@ -95,7 +95,7 @@ static char            g_ps_view_ip[MAX_IP_LEN] = "";
 static double          g_ps_last_copy = 0;
 
 /* Panel kapanışında ağır anlık görüntüyü serbest bırakır. */
-void gui_portscan_cleanup(void) {
+void gui_sonar_cleanup(void) {
     portscan_free_results(&g_ps_view);
     g_ps_view_gen = 0;
     g_ps_view_ip[0] = '\0';
@@ -501,7 +501,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     int cy = y + 10;
 
     /* --- Başlık --- */
-    DrawTextC("PORT TARAYICI", cx, cy, 12, COLOR_TEXT);
+    DrawTextC("SONAR", cx, cy, 12, COLOR_TEXT);
     int run = portscan_is_running();
     draw_led((float)(x + w - 62), (float)(cy + 8), 3.0f,
              run ? COLOR_GREEN : COLOR_TEXT_DIM, run);
@@ -1238,7 +1238,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 }
 
 /* ================= Ana giriş ================= */
-void draw_panel_ports(int W, int H) {
+void draw_panel_sonar(int W, int H) {
     if (!g_ps_init_done) {
         g_ps_init_done = 1;
         memset(&g_ps_view, 0, sizeof(g_ps_view));

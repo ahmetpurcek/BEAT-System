@@ -83,7 +83,7 @@ static int ca_rtsp_exchange(const char *ip, int port, const char *path,
              "CSeq: 1\r\n"
              "Accept: application/sdp\r\n"
              "%s"
-             "User-Agent: BEAT-System\r\n"
+             "User-Agent: Ashwire\r\n"
              "\r\n",
              ip, port, p, auth_hdr ? auth_hdr : "");
 
@@ -420,7 +420,7 @@ static int ca_try_cred_http(int idx, const char *ip, int http_port,
     for (int i = 0; i < np; i++) {
         if (ca_is_cancelled(idx)) return -1;
         char tmppath[256];
-        snprintf(tmppath, sizeof(tmppath), "/tmp/.beat_ca_snap_%d_%d.jpg",
+        snprintf(tmppath, sizeof(tmppath), "/tmp/.ashwire_ca_snap_%d_%d.jpg",
                  (int)getpid(), idx);
         if (ca_fetch_binary(ip, hp, sp[i], user, pass, tmppath, 2200) == 0) {
             snprintf(saved, sizeof(saved), "%s", tmppath);
@@ -561,7 +561,7 @@ static void ca_process(int idx) {
             for (int mi = 0; mj_paths[mi]; mi++) {
                 if (ca_is_cancelled(idx)) return;
                 char tmppath[128];
-                snprintf(tmppath, sizeof(tmppath), "/tmp/.beat_ca_mjpeg_%d.jpg", (int)getpid());
+                snprintf(tmppath, sizeof(tmppath), "/tmp/.ashwire_ca_mjpeg_%d.jpg", (int)getpid());
                 const char *u = cfg.manual_user[0] ? cfg.manual_user : NULL;
                 if (ca_fetch_binary(cfg.ip, cfg.http_port, mj_paths[mi], u,
                                     cfg.manual_pass, tmppath, 2500) == 0) {

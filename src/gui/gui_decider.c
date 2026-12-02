@@ -643,7 +643,7 @@ static void dui_draw_ip_list(int x, int y, int w, int h) {
   if (g_mon_count == 0) {
     DrawTextC("Izleme listesi bos.", (int)area.x + 10, yy + 8, 10,
               COLOR_TEXT_DIM);
-    DrawTextC("Kontrol Paneli > TUMUNU EKLE ile doldurun.",
+    DrawTextC("Dashboard > TUMUNU EKLE ile doldurun.",
               (int)area.x + 10, yy + 26, 9, ui_alpha(COLOR_TEXT_DIM, 170));
   }
 
@@ -1238,7 +1238,7 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
   if (g_mon_count == 0) {
     DrawTextC("Izleme listesi bos.", (int)area.x + 10, yy + 8, 10,
               COLOR_TEXT_DIM);
-    DrawTextC("Kontrol Paneli > TUMUNU EKLE ile doldurun.",
+    DrawTextC("Dashboard > TUMUNU EKLE ile doldurun.",
               (int)area.x + 10, yy + 26, 9, ui_alpha(COLOR_TEXT_DIM, 170));
   }
 
@@ -1624,7 +1624,7 @@ static void dui_draw_history(int x, int y, int w, int h) {
                          (int)area.height);
   if (vis == 0) {
     DrawTextC(n == 0
-                  ? "Gozlem yok. Kontrol Paneli'nden trafik izlemeyi baslatip cihazlari gezin."
+                  ? "Gozlem yok. Dashboard'dan trafik izlemeyi baslatip cihazlari gezin."
                   : "Bu filtreyle eslesen ziyaret yok.",
               (int)area.x + 12, (int)area.y + 12, 10, COLOR_TEXT_DIM);
   }

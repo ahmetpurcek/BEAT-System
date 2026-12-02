@@ -177,23 +177,30 @@ void draw_badge(int x, int y, const char *text, int size, Color color) {
  * Doner: bu karede tiklanan sekme indeksi, tiklanmadiysa -1. */
 #define SUBTAB_H      26
 #define SUBTAB_PAD_X  15   /* her yanda; toplam 30px */
+#define SUBTAB_MIN_W  116  /* Decider ve SENTINEL alt sekmeleri birebir esit genislikte */
 
 int subtab_bar(int x, int y, const char *const *labels, const Color *colors,
                int count, int active) {
+  int sw = SUBTAB_MIN_W;
+  for (int i = 0; i < count; i++) {
+    int w = ui_text_w(labels[i], 12) + SUBTAB_PAD_X * 2;
+    if (w > sw) sw = w;
+  }
   int stx = x;
   for (int i = 0; i < count; i++) {
-    int sw = ui_text_w(labels[i], 12) + SUBTAB_PAD_X * 2;
     Rectangle sb = {(float)stx, (float)y, (float)sw, (float)SUBTAB_H};
     int hov = CheckCollisionPointRec(GetMousePosition(), sb);
+    int tw = ui_text_w(labels[i], 12);
+    int tx = (int)sb.x + (sw - tw) / 2;
     int ty = (int)sb.y + (SUBTAB_H - 12) / 2;
     if (i == active) {
       DrawRectangleRounded(sb, 0.45f, 4, COLOR_SELECTED);
       DrawRectangleRoundedLinesEx(sb, 0.45f, 4, 1.0f,
                                   ui_alpha(colors[i], 170));
-      DrawTextC(labels[i], (int)sb.x + SUBTAB_PAD_X, ty, 12, COLOR_TEXT);
+      DrawTextC(labels[i], tx, ty, 12, COLOR_TEXT);
     } else {
       if (hov) DrawRectangleRounded(sb, 0.45f, 4, (Color){255, 255, 255, 8});
-      DrawTextC(labels[i], (int)sb.x + SUBTAB_PAD_X, ty, 12,
+      DrawTextC(labels[i], tx, ty, 12,
                 hov ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
     }
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return i;

@@ -3,7 +3,7 @@
  *
  * BEAT System arayuzu:
  *  - Koyu gri zemin, siyah paneller, kirmizi ve koyu sari aksan
- *  - Sekmeler: Kontrol Paneli / Alarm Merkezi / Paket Izleme /
+ *  - Sekmeler: Dashboard / Alarm Merkezi / Paket Izleme /
  *    Port Tarayici / Decider / SENTINEL
  *  - Tum backend yuzeyi cizilir: ag taramasi, IDS alarmlari,
  *    paket yakalama (Wireshark-tarzi PDU + hex), port taramasi + CVE.

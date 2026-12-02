@@ -1,5 +1,5 @@
 /*
- * gui_dashboard.c — kontrol paneli, header, sekmeler, cihaz/panel cizimleri, capture
+ * gui_dashboard.c — Dashboard, header, sekmeler, cihaz/panel cizimleri, capture
  *
  * src/gui.c'den bolunen BEAT System arayuz modulu.
  * Fonksiyon govipleri ve davranis DEGISTIRILMEDI; yalnizca dosya siniri,
@@ -116,7 +116,7 @@ void draw_tabs(int W) {
   DrawRectangle(0, y, W, 32, COLOR_HEADER_BG);
   DrawRectangle(0, y + 31, W, 1, ui_alpha(COLOR_BORDER, 120));
 
-  const char *labels[] = {"Kontrol Paneli", "Alarm Merkezi", "Paket İzleme",
+  const char *labels[] = {"Dashboard", "Alarm Merkezi", "Paket İzleme",
                             "Port Tarayıcı", "Decider", "SENTINEL"};
   int tx = 12;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
@@ -325,7 +325,7 @@ void draw_panel_dashboard(int W, int H) {
                  COLOR_CYAN, sub);
 
   /* Sol: Cihaz listesi | Sag: Detay veya Log */
-  int list_w = 300;
+  int list_w = 350;
   int mon_w = 300; /* Izleme Listesi paneli genisligi */
   int list_y = y0 + 70;
   int list_h = H - list_y - 8;
@@ -352,7 +352,7 @@ void draw_panel_dashboard(int W, int H) {
   }
 
   /* Orta kolon geometrisi: ustte Izleme Listesi, altta Engellenen Cihazlar.
-   * Kamera listesi Kontrol Paneli'nden kalkti (SENTINEL sekmesinde yasiyor). */
+   * Kamera listesi Dashboard'dan kalkti (SENTINEL sekmesinde yasiyor). */
   int rx = 12 + list_w + 8;
   int ry = list_y;
   int rh = list_h;
@@ -412,21 +412,33 @@ void draw_panel_dashboard(int W, int H) {
       DrawRectangle(item_r.x, item_r.y + 6, 3, item_r.height - 12,
                     COLOR_ACCENT);
 
-    DrawTextC(d->ip, item_r.x + 14, iy + 5, 12, COLOR_TEXT);
-    if (is_sel)
-      DrawTextC(d->ip, item_r.x + 15, iy + 6, 12, COLOR_ACCENT);
-    if (is_blk)
-      DrawTextC(d->ip, item_r.x + 14, iy + 5, 12, COLOR_RED);
-    DrawTextC(d->mac, item_r.x + 14, iy + 21, 8, COLOR_TEXT_DIM);
-
     /* Hizli engelle/geri al butonu sagda; rozet IZLE'in solunda */
     int btn_x = item_r.x + item_r.width - 44;
-
-    /* Izleme listesi ekle/ci kar butonu (izin butonunun solunda) */
     Rectangle mbtn = {btn_x - 40, iy + 8, 34, 22};
+    int tagw = ui_text_w(tag, 7) + 10;
+
+    /* Uzun IPv6 adresleri rozete carpmasin */
+    char ip_fit[MAX_IP_LEN];
+    snprintf(ip_fit, sizeof(ip_fit), "%s", d->ip);
+    int ip_max_w = (int)(mbtn.x - tagw - 12) - (int)(item_r.x + 14);
+    if (ip_max_w > 24 && ui_text_w(ip_fit, 12) > ip_max_w) {
+      int dots_w = ui_text_w("...", 12);
+      size_t n = strlen(ip_fit);
+      while (n > 1 && ui_text_w(ip_fit, 12) + dots_w > ip_max_w)
+        ip_fit[--n] = '\0';
+      snprintf(ip_fit + n, sizeof(ip_fit) - n, "...");
+    }
+    DrawTextC(ip_fit, item_r.x + 14, iy + 5, 12, COLOR_TEXT);
+    if (is_sel)
+      DrawTextC(ip_fit, item_r.x + 15, iy + 6, 12, COLOR_ACCENT);
+    if (is_blk)
+      DrawTextC(ip_fit, item_r.x + 14, iy + 5, 12, COLOR_RED);
+    DrawTextC(d->mac, item_r.x + 14, iy + 21, 8, COLOR_TEXT_DIM);
+
+    /* Izleme listesi ekle/cikar butonu (izin butonunun solunda) */
     int mon_act = mon_list_has(d->ip);
     int mhov = CheckCollisionPointRec(GetMousePosition(), mbtn);
-    /* Izlenmiyor: yesil (ekle) — izleniyor: red (listedе) — KES/AÇ ile karismaz */
+    /* Izlenmiyor: yesil (ekle) — izleniyor: red (listede) — KES/AÇ ile karismaz */
     Color mcol = mon_act ? COLOR_RED_MON : COLOR_GREEN;
     DrawRectangleRounded(mbtn, 0.3f, 6, ui_alpha(mcol, mhov ? 150 : 80));
     DrawRectangleRoundedLinesEx(mbtn, 0.3f, 6, 1.0f, ui_alpha(mcol, 235));
@@ -437,7 +449,6 @@ void draw_panel_dashboard(int W, int H) {
       continue;
     }
 
-    int tagw = ui_text_w(tag, 7) + 10;
     DrawRectangleRounded(
         (Rectangle){mbtn.x - tagw - 6, iy + 6, tagw, 12}, 0.5f, 4,
         ui_alpha(tagc, 18));

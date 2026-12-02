@@ -464,7 +464,7 @@ Each finding prints severity, CVSS, status, title, detail, class, CWE and eviden
 
 The application has six top-level tabs.
 
-### 7.1 Kontrol Paneli
+### 7.1 Dashboard
 
 - `AĞDAKİ CİHAZLAR`: discovered devices, gateway and local host.
 - Per-device actions: `KES` / `AÇ` (ARP black-hole), `İZLE` (capture + MITM), `İzleme Listesine Ekle`.

@@ -577,7 +577,7 @@ static void sn_clip(const char *in, char *out, int olen, int maxw, int size) {
 /* Alt sekme cubugu — SENTINEL Kameralar / Izleme / Motor.
  * Ortak subtab_bar() bileseni kullanilir (Decider ile ayni gorunum). */
 static void sn_subtab_bar(int y0) {
-  const char *lbl[] = { "Kameralar", "İzleme", "Motor" };
+  const char *lbl[] = { "KAMERALAR", "İZLEME", "MOTOR" };
   Color clr[] = { COLOR_GREEN, COLOR_ACCENT, COLOR_AMBER };
   int hit = subtab_bar(16, y0, lbl, clr, SN_SUB_COUNT, (int)g_sn_sub);
   if (hit >= 0) g_sn_sub = (SnSubTab)hit;

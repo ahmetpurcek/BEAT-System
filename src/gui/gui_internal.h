@@ -89,6 +89,8 @@ Color proto_color(const char *proto);
 void draw_custom_scrollbar(float x, float y, float w, float view_h, float content_h, float *scroll);
 void draw_panel_title(int x, int y, const char *title, int size, Color color);
 void draw_badge(int x, int y, const char *text, int size, Color color);
+int subtab_bar(int x, int y, const char *const *labels, const Color *colors,
+               int count, int active);
 void gui_camera_init(void);
 void gui_camera_cleanup(void);
 void gui_camera_tick(void);

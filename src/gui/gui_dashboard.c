@@ -117,17 +117,18 @@ void draw_tabs(int W) {
                             "Port Tarayıcı", "Decider", "SENTINEL"};
   int tx = 12;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
-    int tw = MeasureText(labels[i], 13) + 30;
+    /* Sabit ic bosluk: her yanda 20px (metin uzunlugundan bagimsiz). */
+    int tw = ui_text_w(labels[i], 13) + 40;
     Rectangle btn = {(float)tx, (float)y + 3, (float)tw, 26};
     int hover = CheckCollisionPointRec(GetMousePosition(), btn);
     if (i == (int)g_active_tab) {
       DrawRectangleRounded(btn, 0.45f, 6, COLOR_SELECTED);
       DrawRectangle(tx, y + 25, tw, 2, COLOR_ACCENT);
-      DrawTextC(labels[i], tx + 14, y + 9, 13, COLOR_TEXT);
+      DrawTextC(labels[i], tx + 20, y + 9, 13, COLOR_TEXT);
     } else {
       if (hover)
         DrawRectangleRounded(btn, 0.45f, 6, (Color){255, 255, 255, 8});
-      DrawTextC(labels[i], tx + 14, y + 9, 13,
+      DrawTextC(labels[i], tx + 20, y + 9, 13,
                 hover ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
     }
     if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -419,8 +420,8 @@ void draw_panel_dashboard(int W, int H) {
     Rectangle mbtn = {btn_x - 40, iy + 8, 34, 22};
     int mon_act = mon_list_has(d->ip);
     int mhov = CheckCollisionPointRec(GetMousePosition(), mbtn);
-    /* Izlenmiyor: yesil (ekle) — izleniyor: cyan (listedе) — KES/AÇ ile karismaz */
-    Color mcol = mon_act ? COLOR_CYAN : COLOR_GREEN;
+    /* Izlenmiyor: yesil (ekle) — izleniyor: red (listedе) — KES/AÇ ile karismaz */
+    Color mcol = mon_act ? COLOR_RED_MON : COLOR_GREEN;
     DrawRectangleRounded(mbtn, 0.3f, 6, ui_alpha(mcol, mhov ? 150 : 80));
     DrawRectangleRoundedLinesEx(mbtn, 0.3f, 6, 1.0f, ui_alpha(mcol, 235));
     DrawTextC("İZLE", mbtn.x + (34 - ui_text_w("İZLE", 8)) / 2, iy + 15, 8,

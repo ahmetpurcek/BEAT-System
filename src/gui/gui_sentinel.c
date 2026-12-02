@@ -567,28 +567,13 @@ static void sn_clip(const char *in, char *out, int olen, int maxw, int size) {
   }
 }
 
-/* Alt sekme cubugu — SENTINEL Kameralar / Izleme. */
+/* Alt sekme cubugu — SENTINEL Kameralar / Izleme / Motor.
+ * Ortak subtab_bar() bileseni kullanilir (Decider ile ayni gorunum). */
 static void sn_subtab_bar(int y0) {
   const char *lbl[] = { "Kameralar", "İzleme", "Motor" };
-  Color clr[] = { COLOR_GREEN, COLOR_ACCENT, COLOR_RED };
-  int stx = 16;
-  for (int i = 0; i < SN_SUB_COUNT; i++) {
-    int sw = MeasureText(lbl[i], 12) + 30;
-    Rectangle sb = {(float)stx, (float)y0, (float)sw, 24};
-    int hov = CheckCollisionPointRec(GetMousePosition(), sb);
-    if (i == (int)g_sn_sub) {
-      DrawRectangleRounded(sb, 0.45f, 4, COLOR_SELECTED);
-      DrawRectangleRoundedLinesEx(sb, 0.45f, 4, 1.0f, ui_alpha(clr[i], 150));
-      DrawTextC(lbl[i], sb.x + 14, sb.y + 6, 12, COLOR_TEXT);
-      DrawRectangle((int)sb.x + 8, (int)sb.y + 22, sw - 16, 2, clr[i]);
-    } else {
-      if (hov) DrawRectangleRounded(sb, 0.45f, 4, (Color){255, 255, 255, 8});
-      DrawTextC(lbl[i], sb.x + 14, sb.y + 6, 12,
-                hov ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
-    }
-    if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) g_sn_sub = (SnSubTab)i;
-    stx += sw + 6;
-  }
+  Color clr[] = { COLOR_GREEN, COLOR_ACCENT, COLOR_AMBER };
+  int hit = subtab_bar(16, y0, lbl, clr, SN_SUB_COUNT, (int)g_sn_sub);
+  if (hit >= 0) g_sn_sub = (SnSubTab)hit;
 }
 
 /* Kamera icin bulunan bilinen zafiyetleri satir satir cizer.
@@ -994,7 +979,12 @@ static void sn_draw_engine(int W, int py, int panel_h) {
     g_sn_window_edit = !g_sn_window_edit;
   y += 30;
 
-  Rectangle ab2 = {(float)x, (float)y, (float)cw, 24};
+  /* Buton sutunun tamamini doldurmaz: metin + dolgu kadar, sola yasli. */
+  int abw = gc_text_w("AYARLARI UYGULA", 10) + 36;
+  if (abw < 140) abw = 140;
+  if (abw > 220) abw = 220;
+  if (abw > cw) abw = cw;
+  Rectangle ab2 = {(float)x, (float)y, (float)abw, 24};
   if (draw_cam_btn(ab2, "AYARLARI UYGULA", COLOR_ACCENT, 1))
     sn_engine_apply_settings();
   y += 32;

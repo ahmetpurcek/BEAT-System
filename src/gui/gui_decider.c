@@ -45,7 +45,6 @@ static int   g_dec_sel_count = 0;
 static char  g_dec_ip_filter[64] = {0};
 static int   g_dec_ip_filter_active = 0;
 static float g_dec_scroll_ips = 0;
-static char  g_dec_open_ip[MAX_IP_LEN] = {0};
 static char  g_dec_dom_filter[64] = {0};
 static int   g_dec_dom_filter_active = 0;
 static float g_dec_scroll_doms = 0;
@@ -104,7 +103,6 @@ static void dui_remove_one(const char *ip, const char *domain);
 static int dui_check(Rectangle r, int on, Color col);
 static int dui_action_button(Rectangle r, const char *label, Color col, int enabled);
 static int dui_mini_button(Rectangle r, const char *label, Color col, int enabled);
-static int dui_seg_button(Rectangle r, const char *label, int active, Color col);
 static void dui_draw_clipped(const char *text, int x, int y, int maxw, int size, Color color);
 static void dui_progress_bar(Rectangle r, float pct, Color col);
 static void dui_chevron(float cx, float cy, int open, Color c);
@@ -112,6 +110,11 @@ static int dui_ip_list_h(void);
 static void dui_draw_ip_list(int x, int y, int w, int h);
 static int dui_dom_list_h(int ndom);
 static void dui_draw_dom_list(int x, int y, int w, int h);
+/* Blocklist satirlari icin coklu genisleme (History'den bagimsiz depo) */
+static int  dui_blk_ip_open(const char *ip);
+static void dui_blk_ip_toggle(const char *ip);
+static int  dui_blk_dom_open(const char *d);
+static void dui_blk_dom_toggle(const char *d);
 static void dui_draw_blocklist(int x, int y, int w, int h);
 static void dui_draw_ratelimit(int x, int y, int w, int h);
 static void dui_draw_history(int x, int y, int w, int h);
@@ -510,18 +513,13 @@ static int dui_mini_button(Rectangle r, const char *label, Color col, int enable
   return enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
-static int dui_seg_button(Rectangle r, const char *label, int active, Color col) {
-  int hov = CheckCollisionPointRec(GetMousePosition(), r);
-  DrawRectangleRounded(r, 0.3f, 5,
-                       active ? ui_alpha(col, 45)
-                              : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2));
-  DrawRectangleRoundedLinesEx(r, 0.3f, 5, 1.0f,
-                              active ? col : ui_alpha(COLOR_BORDER, 140));
-  int tw = ui_text_w(label, 10);
-  DrawTextC(label, (int)(r.x + (r.width - tw) / 2),
-            (int)(r.y + (r.height - 10) / 2), 10,
-            active ? col : COLOR_TEXT_SEC);
-  return hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+/* Etikete gore kompakt buton genisligi: metin + 30px dolgu, en fazla 240px.
+ * Satiri doldurmak yerine butonu yalnizca icerigi kadar genis tutar. */
+static int dui_fit_btn_w(const char *label) {
+  int w = ui_text_w(label, 8) + 38;   /* metin + her yanda 19px dolgu */
+  if (w < 110) w = 110;
+  if (w > 240) w = 240;
+  return w;
 }
 
 static void dui_draw_clipped(const char *text, int x, int y, int maxw,
@@ -572,7 +570,7 @@ static int dui_ip_list_h(void) {
     const char *ip = g_mon_ips[i];
     if (!dui_ci_contains(ip, g_dec_ip_filter)) continue;
     h += 32;
-    if (strcmp(g_dec_open_ip, ip) == 0) {
+    if (dui_blk_ip_open(ip)) {   /* her acik satir yukseklige eklenir */
       int c = dui_ip_site_count(ip);
       h += (c > 0 ? c : 1) * 26 + 8;
     }
@@ -609,15 +607,16 @@ static void dui_draw_ip_list(int x, int y, int w, int h) {
     DrawTextC("IP ara...", (int)sr.x + 8, (int)sr.y + 7, 9,
               ui_alpha(COLOR_TEXT_DIM, 160));
 
-  int half = (w - 24 - 6) / 2;
-  if (dui_mini_button((Rectangle){x + 12, (float)(y + 62), (float)half, 20},
+  int selw = dui_fit_btn_w("TUMUNU SEC");
+  int clrw = dui_fit_btn_w("SECIMI TEMIZLE");
+  if (dui_mini_button((Rectangle){x + 12, (float)(y + 62), (float)selw, 22},
                        "TUMUNU SEC", COLOR_CYAN, g_mon_count > 0)) {
     g_dec_sel_count = 0;
     for (int i = 0; i < g_mon_count; i++) dui_sel_add(g_mon_ips[i]);
     dui_statusf("%d IP secildi.", dui_sel_count_cur());
   }
-  if (dui_mini_button((Rectangle){x + 18 + half, (float)(y + 62),
-                                   (float)half, 20}, "SECIMI TEMIZLE",
+  if (dui_mini_button((Rectangle){x + 18 + selw, (float)(y + 62),
+                                   (float)clrw, 22}, "SECIMI TEMIZLE",
                        COLOR_TEXT_DIM, g_dec_sel_count > 0)) {
     g_dec_sel_count = 0;
     dui_status_set("Secim temizlendi.");
@@ -655,7 +654,7 @@ static void dui_draw_ip_list(int x, int y, int w, int h) {
     Rectangle row = {(float)(x + 10), (float)yy, (float)(w - 20), 30};
     int hov = CheckCollisionPointRec(GetMousePosition(), row);
     int sel = dui_sel_has(ip);
-    int open = (strcmp(g_dec_open_ip, ip) == 0);
+    int open = dui_blk_ip_open(ip);
     if (open) DrawRectangleRounded(row, 0.1f, 3, COLOR_SURFACE);
     else if (hov) DrawRectangleRounded(row, 0.1f, 3, COLOR_PANEL_HOVER);
 
@@ -665,11 +664,8 @@ static void dui_draw_ip_list(int x, int y, int w, int h) {
       if (sel) dui_sel_del(ip);
       else dui_sel_add(ip);
     } else if (hov && mclick && !over_cb) {
-      if (open) g_dec_open_ip[0] = '\0';
-      else {
-        strncpy(g_dec_open_ip, ip, MAX_IP_LEN - 1);
-        g_dec_open_ip[MAX_IP_LEN - 1] = '\0';
-      }
+      /* Coklu genisleme: onceki satir acik kalir (History ile ayni). */
+      dui_blk_ip_toggle(ip);
     }
 
     DrawTextC(ip, (int)row.x + 34, (int)row.y + 10, 11,
@@ -722,7 +718,7 @@ static int dui_dom_list_h(int ndom) {
     const char *d = g_dec_dom_list[i];
     if (!dui_ci_contains(d, g_dec_dom_filter)) continue;
     h += 32;
-    if (strcmp(g_dec_open_dom, d) == 0) {
+    if (dui_blk_dom_open(d)) {   /* her acik satir yukseklige eklenir */
       int c = dui_dom_ip_count(d);
       h += (c > 0 ? c : 1) * 26 + 36;
     }
@@ -788,7 +784,7 @@ static void dui_draw_dom_list(int x, int y, int w, int h) {
   for (int i = 0; i < ndom; i++) {
     const char *d = g_dec_dom_list[i];
     if (!dui_ci_contains(d, g_dec_dom_filter)) continue;
-    int open = (strcmp(g_dec_open_dom, d) == 0);
+    int open = dui_blk_dom_open(d);
 
     Rectangle row = {(float)(x + 10), (float)yy, (float)(w - 20), 30};
     int hov = CheckCollisionPointRec(GetMousePosition(), row);
@@ -807,8 +803,15 @@ static void dui_draw_dom_list(int x, int y, int w, int h) {
     DrawTextC(b, x + w - 24 - ui_text_w(b, 9) - 14, yy + 10, 9, COLOR_TEXT_DIM);
 
     if (hov && mclick) {
-      if (open) g_dec_open_dom[0] = '\0';
-      else {
+      /* Coklu genisleme: onceki site acik kalir. Asagi islem hedefi
+       * (g_dec_open_dom) en son acilan siteyi izler. */
+      dui_blk_dom_toggle(d);
+      if (open) {
+        if (strcmp(g_dec_open_dom, d) == 0) {
+          g_dec_open_dom[0] = '\0';
+          g_dec_unb_count = 0;
+        }
+      } else {
         strncpy(g_dec_open_dom, d, DEC_DOMAIN_LEN - 1);
         g_dec_open_dom[DEC_DOMAIN_LEN - 1] = '\0';
         g_dec_unb_count = 0;
@@ -832,10 +835,19 @@ static void dui_draw_dom_list(int x, int y, int w, int h) {
       if (h2) DrawRectangleRounded(sr2, 0.1f, 3, ui_alpha(COLOR_PANEL_HOVER, 160));
       Rectangle cb = {sr2.x + 6, sr2.y + 4, 16, 16};
       int on = dui_unb_has(r.ip);
-      if (dui_check(cb, on, COLOR_AMBER)) dui_unb_toggle(r.ip);
-      else if (h2 && mclick &&
-               !CheckCollisionPointRec(GetMousePosition(), cb))
+      int hit_cb = dui_check(cb, on, COLOR_AMBER);
+      int hit_row = h2 && mclick &&
+                    !CheckCollisionPointRec(GetMousePosition(), cb);
+      if (hit_cb || hit_row) {
+        /* Secim yapilan site aktif domain olur: coklu genisleme acikken
+         * "KALDIR" dugmesi her zaman dogru siteye uygulanir. */
+        if (strcmp(g_dec_open_dom, d) != 0) {
+          strncpy(g_dec_open_dom, d, DEC_DOMAIN_LEN - 1);
+          g_dec_open_dom[DEC_DOMAIN_LEN - 1] = '\0';
+          g_dec_unb_count = 0;
+        }
         dui_unb_toggle(r.ip);
+      }
       DrawTextC(r.ip, (int)sr2.x + 30, (int)sr2.y + 7, 10, COLOR_TEXT);
       if (dui_in_monitor(r.ip))
         DrawTextC("izleniyor", (int)(sr2.x + sr2.width - 60),
@@ -851,9 +863,13 @@ static void dui_draw_dom_list(int x, int y, int w, int h) {
 
     Rectangle br = {(float)(x + 20), (float)(yy + 4), (float)(w - 36), 26};
     char lbl[96];
-    snprintf(lbl, sizeof(lbl), "SECILI %d IP'NIN BANINI KALDIR", g_dec_unb_count);
+    /* Yalnizca bu sitenin (aktif domain) secimi gecerlidir; baska bir acik
+     * satirin secimi bu dugmeyi etkilemez. */
+    int dom_active = (strcmp(g_dec_open_dom, d) == 0);
+    int nsel = dom_active ? g_dec_unb_count : 0;
+    snprintf(lbl, sizeof(lbl), "SECILI %d IP'NIN BANINI KALDIR", nsel);
     if (dui_action_button(br, lbl, COLOR_AMBER,
-                           !g_dec_job.thread_live && g_dec_unb_count > 0))
+                           !g_dec_job.thread_live && nsel > 0))
       dui_do_unban();
     yy += 36;
   }
@@ -1186,15 +1202,16 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
   DrawTextC(b, x + w - ui_text_w(b, 9) - 12, ly + 12, 9,
             nsel ? COLOR_CYAN : COLOR_TEXT_DIM);
 
-  int half = (w - 24 - 6) / 2;
-  if (dui_mini_button((Rectangle){x + 12, (float)(ly + 32), (float)half, 20},
+  int selw = dui_fit_btn_w("TUMUNU SEC");
+  int clrw = dui_fit_btn_w("SECIMI TEMIZLE");
+  if (dui_mini_button((Rectangle){x + 12, (float)(ly + 32), (float)selw, 22},
                       "TUMUNU SEC", COLOR_CYAN, g_mon_count > 0)) {
     g_dec_sel_count = 0;
     for (int i = 0; i < g_mon_count; i++) dui_sel_add(g_mon_ips[i]);
     dui_statusf("%d IP secildi.", dui_sel_count_cur());
   }
-  if (dui_mini_button((Rectangle){x + 18 + half, (float)(ly + 32),
-                                  (float)half, 20}, "SECIMI TEMIZLE",
+  if (dui_mini_button((Rectangle){x + 18 + selw, (float)(ly + 32),
+                                  (float)clrw, 22}, "SECIMI TEMIZLE",
                       COLOR_TEXT_DIM, g_dec_sel_count > 0)) {
     g_dec_sel_count = 0;
     dui_status_set("Secim temizlendi.");
@@ -1332,6 +1349,44 @@ static void dui_exp_toggle(const char *ip, const char *domain) {
   strncpy(e->domain, domain, sizeof(e->domain) - 1);
   e->shown = DUI_EXP_STEP;
 }
+
+/* ---- Blocklist satirlari icin coklu genisleme ----
+ * History'nin g_dec_exp listesinden AYRI tutulur; boylece History'de
+ * filtre/temizle islemleri blocklist genislemelerini kapatmaz.
+ * Anahtar: IP satiri = (ip, ""), site satiri = ("", domain). */
+static DecUiExp g_blk_exp[DUI_EXP_MAX];
+static int      g_blk_exp_n = 0;
+
+static int blk_exp_find(const char *ip, const char *domain) {
+  for (int i = 0; i < g_blk_exp_n; i++)
+    if (strcmp(g_blk_exp[i].ip, ip) == 0 &&
+        strcmp(g_blk_exp[i].domain, domain) == 0) return i;
+  return -1;
+}
+static int dui_blk_ip_open(const char *ip) {
+  return blk_exp_find(ip, "") >= 0;
+}
+static int dui_blk_dom_open(const char *d) {
+  return blk_exp_find("", d) >= 0;
+}
+static void blk_exp_toggle(const char *ip, const char *domain) {
+  int i = blk_exp_find(ip, domain);
+  if (i >= 0) {                       /* kapat */
+    for (int k = i; k < g_blk_exp_n - 1; k++) g_blk_exp[k] = g_blk_exp[k + 1];
+    g_blk_exp_n--;
+    return;
+  }
+  if (g_blk_exp_n >= DUI_EXP_MAX) {   /* en eski genislemeyi dusur */
+    for (int k = 1; k < g_blk_exp_n; k++) g_blk_exp[k - 1] = g_blk_exp[k];
+    g_blk_exp_n--;
+  }
+  DecUiExp *e = &g_blk_exp[g_blk_exp_n++];
+  memset(e, 0, sizeof(*e));
+  strncpy(e->ip, ip, sizeof(e->ip) - 1);
+  strncpy(e->domain, domain, sizeof(e->domain) - 1);
+}
+static void dui_blk_ip_toggle(const char *ip) { blk_exp_toggle(ip, ""); }
+static void dui_blk_dom_toggle(const char *d) { blk_exp_toggle("", d); }
 
 static void dui_exp_more(const char *ip, const char *domain) {
   int i = dui_exp_find(ip, domain);
@@ -1741,17 +1796,16 @@ void draw_panel_decider(int W, int H) {
   dui_prune_sel();
 
   int y0 = 86;
+  /* Alt sekmeler SENTINEL ile ayni ortak subtab_bar() bilesenini kullanir:
+   * metne gore kompakt genislik, sola yasli, cerceveli aktif gosterge. */
   const char *labels[3] = {"BLOCKLIST", "RATE LIMITER", "HISTORY"};
   Color cols[3] = {COLOR_RED, COLOR_CYAN, COLOR_GREEN};
-  int tw = 200;
-  for (int i = 0; i < 3; i++) {
-    Rectangle r = {(float)(16 + i * (tw + 6)), (float)y0, (float)tw, 26};
-    if (dui_seg_button(r, labels[i], g_dec_subtab == i, cols[i])) {
-      g_dec_subtab = i;
-      g_dec_hist_open = 0;
-      g_dec_rl_down_active = 0;
-      g_dec_rl_up_active = 0;
-    }
+  int hit = subtab_bar(16, y0, labels, cols, 3, g_dec_subtab);
+  if (hit >= 0) {
+    g_dec_subtab = hit;
+    g_dec_hist_open = 0;
+    g_dec_rl_down_active = 0;
+    g_dec_rl_up_active = 0;
   }
 
   int en = decider_is_enabled();

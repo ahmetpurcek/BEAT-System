@@ -34,6 +34,8 @@
 #define COLOR_GREEN         (Color){  38, 214, 126, 255 }  /* canli yesil */
 #define COLOR_AMBER         (Color){ 250, 170,  34, 255 }
 #define COLOR_RED           (Color){ 245,  72,  68, 255 }
+#define COLOR_RED_MON       (Color){ 255,  90, 120, 255 }  /* izleme: pembemsi, onemli kirmizi */
+
 
 /* Onem derecesi (kucuk rozetler, ayirt edilebilir):
  * KRITIK=kirmizi, YUKSEK=turuncu, ORTA=koyu sari, DUSUK=yesil. */

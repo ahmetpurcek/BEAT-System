@@ -621,7 +621,14 @@ static void ps_draw_left(int x, int y, int w, int h) {
         "TCP XMAS", "TCP ACK", "TCP Window", "TCP Maimon", "UDP",
         "IP Protokol (nmap -sO)"
     };
-    Rectangle tr = {(float)cx, (float)cy, (float)cw, 22};
+    /* Secici satirin tamamini doldurmaz: metin + ok ikonu icin ~64px dolgu,
+     * 200-250px araliginda sabit genislik, sola yasli. */
+    int tidx = (g_ps_type_sel >= 0 && g_ps_type_sel < 11) ? g_ps_type_sel : 0;
+    int tyw = ui_text_w(types[tidx], 9) + 64;
+    if (tyw < 200) tyw = 200;
+    if (tyw > 250) tyw = 250;
+    if (tyw > cw) tyw = cw;
+    Rectangle tr = {(float)cx, (float)cy, (float)tyw, 22};
     ps_combo(tr, types, 11, &g_ps_type_sel);
     if (g_ps_combo_changed) {
         /* Seçim overlay'de yapıldı; SYN+Frag girdisi fragment bayrağını açar. */
@@ -809,18 +816,32 @@ static void ps_draw_left(int x, int y, int w, int h) {
     DrawRectangle((float)cx, (float)(by - 8), (float)cw, 1,
                   ui_alpha(COLOR_BORDER, 90));
 
-    if (ps_chip((Rectangle){(float)cx, (float)by, (cw - 4) / 2.0f, 20},
+    /* Mod secicileri satiri ikiye bolmez: metin + 32px dolgu, sola yasli. */
+    int mpw = ui_text_w("PARALEL", 8) + 32;
+    int mqw = ui_text_w("SIRALI KUYRUK", 8) + 32;
+    if (mpw < 90) mpw = 90;
+    if (mqw < 104) mqw = 104;
+    if (ps_chip((Rectangle){(float)cx, (float)by, (float)mpw, 20},
                 "PARALEL", g_ps_mode == PS_MODE_PARALLEL, COLOR_CYAN, 1))
         g_ps_mode = PS_MODE_PARALLEL;
-    if (ps_chip((Rectangle){(float)(cx + (cw - 4) / 2.0f + 4), (float)by,
-                            (cw - 4) / 2.0f, 20},
+    if (ps_chip((Rectangle){(float)(cx + mpw + 6), (float)by, (float)mqw, 20},
                 "SIRALI KUYRUK", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_CYAN, 1))
         g_ps_mode = PS_MODE_SEQUENTIAL;
     by += 24;
 
     run = portscan_is_running();
-    Rectangle startb = {(float)cx, (float)by, (cw - 70) / 1.0f, 26};
-    Rectangle stopb = {(float)(cx + cw - 66), (float)by, 66, 26};
+    /* Iki dugme de metne gore boyutlanir ve sola yasli durur:
+     * TARAMAYI BASLAT = etiket + 56px, DURDUR = etiket + 40px.
+     * Satirin sagi bilincli olarak bos birakilir. */
+    const char *sl = run ? "TARAMA SÜRÜYOR..." : "TARAMAYI BAŞLAT";
+    int startw = ui_text_w(sl, 9) + 56;
+    if (startw < 170) startw = 170;
+    int stopw = ui_text_w("DURDUR", 8) + 40;
+    if (stopw < 100) stopw = 100;
+    if (startw + stopw + 8 > cw) startw = cw - stopw - 8;
+    if (startw < 120) startw = 120;
+    Rectangle startb = {(float)cx, (float)by, (float)startw, 26};
+    Rectangle stopb = {(float)(cx + startw + 8), (float)by, (float)stopw, 26};
     int sh = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), startb);
     DrawRectangleRounded(startb, 0.28f, 6,
                          run ? (Color){255, 255, 255, 10}
@@ -828,7 +849,6 @@ static void ps_draw_left(int x, int y, int w, int h) {
     DrawRectangleRoundedLinesEx(startb, 0.28f, 6, 1.0f,
                                 run ? ui_alpha(COLOR_BORDER, 120)
                                     : ui_alpha(COLOR_ACCENT, 230));
-    const char *sl = run ? "TARAMA SÜRÜYOR..." : "TARAMAYI BAŞLAT";
     DrawTextC(sl, (int)(startb.x + (startb.width - ui_text_w(sl, 9)) / 2),
               (int)(startb.y + 8), 9, run ? COLOR_TEXT_DIM : COLOR_TEXT);
     if (!run && sh && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ps_start();

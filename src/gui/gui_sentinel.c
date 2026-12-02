@@ -103,7 +103,7 @@ static void gc_update_from_jobs(void);
 static void gc_poll_streams(void);
 static void gui_camera_draw_list_panel(int rx, int ry, int rw, int rh);
 static void sn_clip(const char *in, char *out, int olen, int maxw, int size);
-static void sn_subtab_bar(int y0);
+static void sn_subtab_bar(int W, int y0);
 static int sn_draw_vulns(int x, int y, const GcEntry *e, int maxw, int ylimit);
 static void sn_draw_cam_detail(int rx, int ry, int rw, int rh);
 static void sn_draw_watch(int W, int py, int panel_h);
@@ -576,10 +576,10 @@ static void sn_clip(const char *in, char *out, int olen, int maxw, int size) {
 
 /* Alt sekme cubugu — SENTINEL CAMERAS / LIVE / AUDIT.
  * Ortak subtab_bar() bileseni kullanilir (ARBITER ile ayni gorunum). */
-static void sn_subtab_bar(int y0) {
+static void sn_subtab_bar(int W, int y0) {
   const char *lbl[] = { "CAMERAS", "LIVE", "AUDIT" };
   Color clr[] = { COLOR_GREEN, COLOR_ACCENT, COLOR_AMBER };
-  int hit = subtab_bar(16, y0, lbl, clr, SN_SUB_COUNT, (int)g_sn_sub);
+  int hit = subtab_bar(W, 18, y0, lbl, clr, SN_SUB_COUNT, (int)g_sn_sub);
   if (hit >= 0) g_sn_sub = (SnSubTab)hit;
 }
 
@@ -1125,10 +1125,10 @@ static void sn_draw_engine(int W, int py, int panel_h) {
 
 /* ========== SENTINEL sekmesi ========== */
 void draw_panel_sentinel(int W, int H) {
-  int y0 = 86;
-  sn_subtab_bar(y0);
+  int y0 = GUI_HEADER_H;
+  sn_subtab_bar(W, y0);
 
-  int py = y0 + 34;
+  int py = y0 + GUI_SUBBAR_H + 8;
   int panel_h = H - py - 12;
 
   if (g_sn_sub == SN_SUB_CAM) {

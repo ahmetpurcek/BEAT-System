@@ -96,7 +96,7 @@ static void nm_clip_text(const char *in, char *out, size_t outsz, int maxw,
 
 /* ========== SIPHON ========== */
 void draw_panel_siphon(int W, int H) {
-  int py = 86;
+  int py = GUI_CONTENT_Y;
   int panel_h = H - py - 12;
   char buf[256];
 

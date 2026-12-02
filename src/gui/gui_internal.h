@@ -40,6 +40,11 @@
 /* Izleme listesi kapasitesi (extern bildirimlerinde gerekli) */
 #define MON_LIST_MAX 128
 
+/* Birlesik HUD ust cubuk + alt sekme seridi yukseklikleri */
+#define GUI_HEADER_H  42
+#define GUI_SUBBAR_H  30
+#define GUI_CONTENT_Y 50
+
 /* ===== Moduller arasi paylasilan durum ===== */
 extern GuiTab g_active_tab;
 extern char g_capture_active_ip[MAX_IP_LEN];
@@ -75,10 +80,13 @@ void ids_rebuild_alert_view(void);
 void mon_list_sync_scope(void);
 void BeginScissorModeScaled(int x, int y, int width, int height);
 void DrawTextC(const char *text, int x, int y, int size, Color color);
+void DrawTextBold(const char *text, int x, int y, int size, float spacing, Color color);
 int ui_text_w(const char *text, int size);
+int ui_text_w_sp(const char *text, int size, float spacing);
 void DrawRoundedPanel(Rectangle r, Color bg, Color border);
 Color ui_alpha(Color c, int a);
 Color ui_mix(Color a, Color b, float t);
+void draw_ashwire_logo(float x, float y, float w, float h);
 void draw_shield_icon(float cx, float cy, float s, Color fill, Color outline);
 void draw_led(float x, float y, float r, Color c, int pulse);
 void draw_dot_label(int x, int y, Color dot, const char *label, int size, Color text);
@@ -89,13 +97,12 @@ Color proto_color(const char *proto);
 void draw_custom_scrollbar(float x, float y, float w, float view_h, float content_h, float *scroll);
 void draw_panel_title(int x, int y, const char *title, int size, Color color);
 void draw_badge(int x, int y, const char *text, int size, Color color);
-int subtab_bar(int x, int y, const char *const *labels, const Color *colors,
-               int count, int active);
+int subtab_bar(int W, int x, int y, const char *const *labels,
+               const Color *colors, int count, int active);
 void gui_camera_init(void);
 void gui_camera_cleanup(void);
 void gui_camera_tick(void);
 void draw_header(int W);
-void draw_tabs(int W);
 void draw_stat_card(Rectangle r, const char *label, const char *value, Color valColor, const char *sub);
 void blocklist_refresh(void);
 void draw_panel_dashboard(int W, int H);

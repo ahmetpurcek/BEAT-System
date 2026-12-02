@@ -27,9 +27,30 @@ void DrawTextC(const char *text, int x, int y, int size, Color color) {
   }
 }
 
+void DrawTextBold(const char *text, int x, int y, int size, float spacing,
+                  Color color) {
+  if (g_custom_font.texture.id > 0) {
+    DrawTextEx(g_custom_font, text, (Vector2){(float)x, (float)y}, (float)size,
+               spacing, color);
+    DrawTextEx(g_custom_font, text, (Vector2){(float)x + 0.65f, (float)y},
+               (float)size, spacing, color);
+  } else {
+    DrawText(text, x, y, size, color);
+    DrawText(text, x + 1, y, size, color);
+  }
+}
+
 int ui_text_w(const char *text, int size) {
   if (g_custom_font.texture.id > 0) {
     Vector2 m = MeasureTextEx(g_custom_font, text, (float)size, 1.0f);
+    return (int)m.x;
+  }
+  return MeasureText(text, size);
+}
+
+int ui_text_w_sp(const char *text, int size, float spacing) {
+  if (g_custom_font.texture.id > 0) {
+    Vector2 m = MeasureTextEx(g_custom_font, text, (float)size, spacing);
     return (int)m.x;
   }
   return MeasureText(text, size);
@@ -54,7 +75,76 @@ Color ui_mix(Color a, Color b, float t) {
                  (unsigned char)(a.b * (1 - t) + b.b * t), 255};
 }
 
-/* Kalkan ikonu — brand ve bos-durum gorselleri icin */
+/* Ashwire Kor Dugum (AW) vektor logosu — 108x80 koordinat uzayi.
+ * SVG linearGradient (14,66)->(91,14) ekseniyle birebir ayni renk gecisi. */
+static Color aw_grad_color(float gx, float gy) {
+  const float dx = 91.0f - 14.0f;
+  const float dy = 14.0f - 66.0f;
+  const float len2 = dx * dx + dy * dy;
+  float t = ((gx - 14.0f) * dx + (gy - 66.0f) * dy) / len2;
+  if (t < 0.0f) t = 0.0f;
+  if (t > 1.0f) t = 1.0f;
+  if (t < 0.48f) return ui_mix(COLOR_TEXT, COLOR_ACCENT, t / 0.48f);
+  return ui_mix(COLOR_ACCENT, COLOR_ACCENT2, (t - 0.48f) / 0.52f);
+}
+
+void draw_ashwire_logo(float x, float y, float w, float h) {
+  static const Vector2 pts[6] = {
+      {14.0f, 66.0f}, /* P0: A sol taban */
+      {31.0f, 14.0f}, /* P1: A tepe */
+      {48.0f, 66.0f}, /* P2: A->W ortak vadi */
+      {61.0f, 28.0f}, /* P3: W orta tepe */
+      {74.0f, 66.0f}, /* P4: W sag vadi */
+      {91.0f, 14.0f}, /* P5: W sag uc */
+  };
+  float sx = w / 108.0f;
+  float sy = h / 80.0f;
+  float sc = sx < sy ? sx : sy;
+  float ox = x + (w - 108.0f * sc) * 0.5f;
+  float oy = y + (h - 80.0f * sc) * 0.5f;
+  float thick = 7.5f * sc;
+  if (thick < 1.8f) thick = 1.8f;
+
+  Vector2 p[6];
+  for (int i = 0; i < 6; i++) {
+    p[i].x = ox + pts[i].x * sc;
+    p[i].y = oy + pts[i].y * sc;
+  }
+
+  const int steps = 10;
+  for (int seg = 0; seg < 5; seg++) {
+    for (int k = 0; k < steps; k++) {
+      float f0 = (float)k / (float)steps;
+      float f1 = (float)(k + 1) / (float)steps;
+      float g0x = pts[seg].x + (pts[seg + 1].x - pts[seg].x) * f0;
+      float g0y = pts[seg].y + (pts[seg + 1].y - pts[seg].y) * f0;
+      float g1x = pts[seg].x + (pts[seg + 1].x - pts[seg].x) * f1;
+      float g1y = pts[seg].y + (pts[seg + 1].y - pts[seg].y) * f1;
+      Vector2 a = {ox + g0x * sc, oy + g0y * sc};
+      Vector2 b = {ox + g1x * sc, oy + g1y * sc};
+      Color col = aw_grad_color((g0x + g1x) * 0.5f, (g0y + g1y) * 0.5f);
+      DrawLineEx(a, b, thick, col);
+    }
+  }
+
+  /* Yuvarlatilmis kose birlesimleri */
+  float jr = thick * 0.5f;
+  for (int i = 0; i < 6; i++) {
+    DrawCircleV(p[i], jr, aw_grad_color(pts[i].x, pts[i].y));
+  }
+
+  /* A icinde parlayan kor dugumu (31, 51) */
+  Vector2 ember = {ox + 31.0f * sc, oy + 51.0f * sc};
+  DrawCircleV(ember, 6.2f * sc, ui_alpha(COLOR_ACCENT, 42));
+  DrawCircleV(ember, 4.6f * sc, COLOR_ACCENT);
+  DrawCircleV(ember, 2.1f * sc, COLOR_ACCENT2);
+
+  /* Baslangic ve bitis sinyal dugumleri */
+  DrawCircleV(p[0], 3.2f * sc, COLOR_TEXT);
+  DrawCircleV(p[5], 3.5f * sc, COLOR_ACCENT2);
+}
+
+/* Kalkan ikonu — bos-durum gorselleri icin */
 void draw_shield_icon(float cx, float cy, float s, Color fill,
                              Color outline) {
   Vector2 v[6] = {
@@ -171,40 +261,54 @@ void draw_badge(int x, int y, const char *text, int size, Color color) {
   DrawTextC(text, x + 6, y + 3, size, color);
 }
 
-/* Ortak alt-sekme cubugu — metne gore kompakt genislik, sola yasli.
- * Aktif sekme yalnizca dolgu + kenarlik ile belirtilir (alt cizgi yok).
- * ARBITER ve SENTINEL ayni sabitleri kullanir: boyutlar birebir aynidir.
+/* Ortak alt-sekme cubugu — ust HUD paneliyle birebir ayni tasarim:
+ * ust barin altindaki 1px ayirici cizgiden sonra koyu serit, ortalanmis
+ * kutusuz sekmeler ve aktif sekmede yazinin altinda net renkli cizgi.
  * Doner: bu karede tiklanan sekme indeksi, tiklanmadiysa -1. */
-#define SUBTAB_H      26
-#define SUBTAB_PAD_X  15   /* her yanda; toplam 30px */
-#define SUBTAB_MIN_W  116  /* ARBITER ve SENTINEL alt sekmeleri birebir esit genislikte */
+int subtab_bar(int W, int x, int y, const char *const *labels,
+               const Color *colors, int count, int active) {
+  (void)colors;
+  const int H = GUI_SUBBAR_H;
+  /* Ust barin 1px alt cizgisinin hemen altinda devam eden koyu serit + alt sinir */
+  DrawRectangle(0, y, W, H, COLOR_HEADER_BG);
+  DrawRectangle(0, y + H - 1, W, 1, ui_alpha(COLOR_BORDER, 140));
 
-int subtab_bar(int x, int y, const char *const *labels, const Color *colors,
-               int count, int active) {
-  int sw = SUBTAB_MIN_W;
-  for (int i = 0; i < count; i++) {
-    int w = ui_text_w(labels[i], 12) + SUBTAB_PAD_X * 2;
-    if (w > sw) sw = w;
+  const int font_sz = 10;
+  const float sp = 1.0f;
+  const int gap = 24;
+  int total_w = 0;
+  int tws[8];
+  int n = count > 8 ? 8 : count;
+  for (int i = 0; i < n; i++) {
+    tws[i] = ui_text_w_sp(labels[i], font_sz, sp);
+    total_w += tws[i];
+    if (i + 1 < n) total_w += gap;
   }
-  int stx = x;
-  for (int i = 0; i < count; i++) {
-    Rectangle sb = {(float)stx, (float)y, (float)sw, (float)SUBTAB_H};
-    int hov = CheckCollisionPointRec(GetMousePosition(), sb);
-    int tw = ui_text_w(labels[i], 12);
-    int tx = (int)sb.x + (sw - tw) / 2;
-    int ty = (int)sb.y + (SUBTAB_H - 12) / 2;
-    if (i == active) {
-      DrawRectangleRounded(sb, 0.45f, 4, COLOR_SELECTED);
-      DrawRectangleRoundedLinesEx(sb, 0.45f, 4, 1.0f,
-                                  ui_alpha(colors[i], 170));
-      DrawTextC(labels[i], tx, ty, 12, COLOR_TEXT);
+
+  int tx = (W - total_w) / 2;
+  if (tx < x) tx = x;
+  int ty = y + (H - font_sz) / 2;
+
+  for (int i = 0; i < n; i++) {
+    int tw = tws[i];
+    Rectangle hit = {(float)(tx - 8), (float)(y + 2), (float)(tw + 16),
+                     (float)(H - 4)};
+    int hov = CheckCollisionPointRec(GetMousePosition(), hit);
+    Color tc = (i == active || hov) ? COLOR_TEXT : COLOR_TEXT_DIM;
+
+    if (g_custom_font.texture.id > 0) {
+      DrawTextEx(g_custom_font, labels[i], (Vector2){(float)tx, (float)ty},
+                 (float)font_sz, sp, tc);
     } else {
-      if (hov) DrawRectangleRounded(sb, 0.45f, 4, (Color){255, 255, 255, 8});
-      DrawTextC(labels[i], tx, ty, 12,
-                hov ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
+      DrawText(labels[i], tx, ty, font_sz, tc);
     }
+
+    if (i == active) {
+      DrawRectangle(tx, ty + font_sz + 3, tw, 2, COLOR_ACCENT);
+    }
+
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return i;
-    stx += sw + 6;
+    tx += tw + gap;
   }
   return -1;
 }

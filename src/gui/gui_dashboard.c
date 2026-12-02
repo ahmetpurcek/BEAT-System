@@ -27,12 +27,13 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh);
 static void draw_right_panel_logs(int rx, int ry, int rw, int rh);
 static void draw_right_panel_device(int rx, int ry, int rw, int rh);
 
-/* ========== Header (ASHWIRE HUD) ========== */
+/* ========== Birlesik HUD Header (ASHWIRE + Sekmeler + Durum) ========== */
 void draw_header(int W) {
-  DrawRectangle(0, 0, W, 48, COLOR_HEADER_BG);
-  DrawRectangle(0, 47, W, 1, COLOR_BORDER);
+  const int H = GUI_HEADER_H;
+  DrawRectangle(0, 0, W, H, COLOR_HEADER_BG);
+  DrawRectangle(0, H - 1, W, 1, ui_alpha(COLOR_BORDER, 150));
 
-  /* Ustte 2px neon gradient */
+  /* Ustte 2px kor-amber neon gradient */
   DrawRectangleGradientH(0, 0, W, 2, COLOR_ACCENT, COLOR_ACCENT2);
 
   /* Tarama isigi: her ~8 sn'de saga dogru akan vurgu (HUD efekti) */
@@ -45,34 +46,101 @@ void draw_header(int W) {
                   1, ui_alpha(COLOR_ACCENT, 110), ui_alpha(COLOR_ACCENT, 0));
   }
 
-  /* Marka: kalkan ikonu + baslik */
-  draw_shield_icon(30, 23, 20, ui_alpha(COLOR_ACCENT, 40), COLOR_ACCENT);
-  DrawTextC("ASHWIRE", 46, 16, 16, COLOR_TEXT);
+  /* Sol: Kor Dugum AW vektor logosu + kalin ASHWIRE basligi (kompakt) */
+  draw_ashwire_logo(14.0f, 10.0f, 28.0f, 21.0f);
+  DrawTextBold("ASHWIRE", 48, 14, 14, 1.6f, COLOR_TEXT);
+  int left_end = 48 + ui_text_w_sp("ASHWIRE", 14, 1.6f) + 22;
 
-  /* Saga yasli durum kumesi */
+  /* Sag durum kumesi: saat ve durum etiketi icin sabit rezerve alan kullan */
   char clock[16];
   time_now_hms(clock, sizeof(clock));
-  int cw = ui_text_w(clock, 14);
+  int cw = ui_text_w(clock, 11);
+  int cw_fixed = ui_text_w("88:88:88", 11);
+  if (cw > cw_fixed) cw_fixed = cw;
 
-  /* Izleme durumu + baslat/durdur butonu (WARDEN'dan tasindi) */
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
   const char *stt = (g_ids.running && monitoring) ? "AKTİF İZLEME" : "PASIF";
-  Rectangle mon_btn = {(float)(W - cw - 40 - 100), 12.0f, 100.0f, 24.0f};
+  Rectangle mon_btn = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
   int stw = ui_text_w(stt, 8);
-  int stx = (int)mon_btn.x - 8 - stw; /* durum yazisinin sol kenari */
-  draw_led((float)(stx - 11), 24.0f, 3.5f, stc, monitoring);
-  DrawTextC(stt, stx, 19, 8, stc);
+  int stw_max = ui_text_w("AKTİF İZLEME", 8);
+  int stx = (int)mon_btn.x - 10 - stw;
+  int fixed_right_bound = (int)mon_btn.x - 10 - stw_max - 22;
+
+  /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
+  const char *labels[] = {"DASHBOARD", "WARDEN", "SIPHON",
+                            "SONAR", "ARBITER", "SENTINEL"};
+  int font_sz = (W < 960) ? 10 : 11;
+  float tab_sp = 1.0f;
+  int tab_gap = (W < 1060) ? 14 : 22;
+  int tws[TAB_COUNT];
+  int total_tabs_w = 0;
+  for (int i = 0; i < (int)TAB_COUNT; i++) {
+    tws[i] = ui_text_w_sp(labels[i], font_sz, tab_sp);
+    total_tabs_w += tws[i];
+    if (i + 1 < (int)TAB_COUNT) total_tabs_w += tab_gap;
+  }
+
+  int tx = (W - total_tabs_w) / 2;
+  if (tx + total_tabs_w > fixed_right_bound)
+    tx = fixed_right_bound - total_tabs_w;
+  if (tx < left_end)
+    tx = left_end;
+
+  int ty = (H - font_sz) / 2;
+  for (int i = 0; i < (int)TAB_COUNT; i++) {
+    int tw = tws[i];
+    Rectangle hit = {(float)(tx - 6), 5.0f, (float)(tw + 12), (float)(H - 10)};
+    int hover = CheckCollisionPointRec(GetMousePosition(), hit);
+
+    if (i == (int)g_active_tab) {
+      if (g_custom_font.texture.id > 0) {
+        DrawTextEx(g_custom_font, labels[i], (Vector2){(float)tx, (float)ty},
+                   (float)font_sz, tab_sp, COLOR_TEXT);
+      } else {
+        DrawText(labels[i], tx, ty, font_sz, COLOR_TEXT);
+      }
+      /* Aktif sekme: yazinin hemen altinda net kirmizi cizgi (kutu yok) */
+      DrawRectangle(tx, ty + font_sz + 3, tw, 2, COLOR_ACCENT);
+    } else {
+      Color tc = hover ? COLOR_TEXT : COLOR_TEXT_DIM;
+      if (g_custom_font.texture.id > 0) {
+        DrawTextEx(g_custom_font, labels[i], (Vector2){(float)tx, (float)ty},
+                   (float)font_sz, tab_sp, tc);
+      } else {
+        DrawText(labels[i], tx, ty, font_sz, tc);
+      }
+    }
+
+    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      g_active_tab = i;
+      if (i == TAB_DASHBOARD) {
+        g_selected_device_ip[0] = '\0';
+        g_scroll_devices = 0;
+        g_selected_packet_num = -1;
+      }
+    }
+    tx += tw + tab_gap;
+  }
+  int tabs_end = tx - tab_gap;
+
+  /* Sag durum gostergeleri */
+  if (stx - 16 > tabs_end) {
+    draw_led((float)(stx - 10), (float)(H / 2), 2.8f, stc, monitoring);
+    DrawTextC(stt, stx, (H - 8) / 2, 8, stc);
+  }
+
+  /* AGI IZLE / DURDUR butonu: yumusak koyu zemin + parlak renkli metin ve cerceve */
   {
     int mhov = CheckCollisionPointRec(GetMousePosition(), mon_btn);
     Color bcol = monitoring ? COLOR_RED : COLOR_GREEN;
-    DrawRectangleRounded(mon_btn, 0.35f, 6, ui_alpha(bcol, mhov ? 150 : 65));
-    DrawRectangleRoundedLinesEx(mon_btn, 0.35f, 6, 1.0f,
-                                ui_alpha(bcol, mhov ? 245 : 200));
+    DrawRectangleRounded(mon_btn, 0.28f, 6, ui_alpha(bcol, mhov ? 68 : 38));
+    DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 6, 1.0f,
+                                ui_alpha(bcol, mhov ? 220 : 125));
     const char *mlbl = monitoring ? "DURDUR" : "AĞI İZLE";
-    int mlw = ui_text_w(mlbl, 10);
-    DrawTextC(mlbl, (int)(mon_btn.x + (mon_btn.width - mlw) / 2),
-              (int)(mon_btn.y + 7), 10, COLOR_TEXT);
+    int mlw = ui_text_w_sp(mlbl, 9, 0.7f);
+    DrawTextBold(mlbl, (int)(mon_btn.x + (mon_btn.width - mlw) / 2),
+                 (int)(mon_btn.y + 6), 9, 0.7f, bcol);
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (monitoring)
         capture_stop_all();
@@ -80,71 +148,21 @@ void draw_header(int W) {
         capture_start_all();
     }
   }
-  /* Bos liste uyarisi: sag kenardan tasmayacak sekilde saga yasli */
+
+  DrawTextC(clock, W - cw_fixed - 14 + (cw_fixed - cw) / 2, (H - 11) / 2, 11,
+            COLOR_TEXT_SEC);
+  draw_led((float)(W - cw_fixed - 23), (float)(H / 2), 2.6f, COLOR_GREEN, 0);
+
+  /* Bos liste uyarisi: header altinda okunur koyu rozet olarak saga yasli */
   if (g_mon_notice[0] && (GetTime() - g_mon_notice_ts) < 4.0) {
-    int nw = ui_text_w(g_mon_notice, 8);
-    int nx = W - 14 - nw;
+    int nw = ui_text_w(g_mon_notice, 9);
+    int bw = nw + 16;
+    int nx = W - 14 - bw;
     if (nx < 12) nx = 12;
-    DrawTextC(g_mon_notice, nx, (int)mon_btn.y + 26, 8, COLOR_AMBER);
-  }
-
-  /* Arayuz + IP cipi */
-  if (g_scan.local_iface[0]) {
-    char chip[96];
-    snprintf(chip, sizeof(chip), "%s  |  %s",
-             g_scan.local_iface[0] ? g_scan.local_iface : "-",
-             g_scan.local_ip[0] ? g_scan.local_ip : "-");
-    int ipw = ui_text_w(chip, 9) + 18;
-    int ipx = stx - 18 - ipw - 10; /* 18: durum LED'i icin bosluk */
-    DrawRectangleRounded((Rectangle){(float)ipx, 14, (float)ipw, 20}, 0.5f, 4,
-                         COLOR_HEADER_BG);
-    DrawRectangleRoundedLinesEx(
-        (Rectangle){(float)ipx, 14, (float)ipw, 20}, 0.5f, 4, 1.0f,
-        ui_alpha(COLOR_ACCENT, 60));
-    DrawTextC(chip, ipx + 9, 19, 9, COLOR_TEXT_SEC);
-    DrawLine((ipx - 5), 12, (ipx - 5), 36,
-              ui_alpha(COLOR_BORDER, 140));
-  }
-
-  DrawTextC(clock, W - cw - 14, 16, 14, COLOR_TEXT);
-  draw_led((float)(W - cw - 28), 24.0f, 3.0f, COLOR_GREEN, 0);
-}
-
-/* ========== Tab Bar ========== */
-void draw_tabs(int W) {
-  int y = 50;
-  DrawRectangle(0, y, W, 32, COLOR_HEADER_BG);
-  DrawRectangle(0, y + 31, W, 1, ui_alpha(COLOR_BORDER, 120));
-
-  const char *labels[] = {"DASHBOARD", "WARDEN", "SIPHON",
-                            "SONAR", "ARBITER", "SENTINEL"};
-  int tx = 12;
-  for (int i = 0; i < (int)TAB_COUNT; i++) {
-    /* Sabit ic bosluk: her yanda 20px (metin uzunlugundan bagimsiz). */
-    int tw = ui_text_w(labels[i], 13) + 40;
-    Rectangle btn = {(float)tx, (float)y + 3, (float)tw, 26};
-    int hover = CheckCollisionPointRec(GetMousePosition(), btn);
-    if (i == (int)g_active_tab) {
-      DrawRectangleRounded(btn, 0.45f, 6, COLOR_SELECTED);
-      DrawRectangle(tx, y + 25, tw, 2, COLOR_ACCENT);
-      DrawTextC(labels[i], tx + 20, y + 9, 13, COLOR_TEXT);
-    } else {
-      if (hover)
-        DrawRectangleRounded(btn, 0.45f, 6, (Color){255, 255, 255, 8});
-      DrawTextC(labels[i], tx + 20, y + 9, 13,
-                hover ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
-    }
-    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      g_active_tab = i;
-      /* Sekme degisimi aktif oturumu DURDURMAZ: pcap + IDS + (aciksa)
-       * ARP spoof/MITM aynen surer; durdurma yalnizca Durdur butonunda. */
-      if (i == TAB_DASHBOARD) {
-        g_selected_device_ip[0] = '\0';
-        g_scroll_devices = 0;
-        g_selected_packet_num = -1;
-      }
-    }
-    tx += tw + 4;
+    Rectangle nb = {(float)nx, (float)(H + 2), (float)bw, 18.0f};
+    DrawRectangleRounded(nb, 0.35f, 4, ui_alpha(COLOR_HEADER_BG, 235));
+    DrawRectangleRoundedLinesEx(nb, 0.35f, 4, 1.0f, ui_alpha(COLOR_AMBER, 190));
+    DrawTextC(g_mon_notice, nx + 8, H + 6, 9, COLOR_AMBER);
   }
 }
 
@@ -299,7 +317,7 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
 }
 
 void draw_panel_dashboard(int W, int H) {
-  int y0 = 86;
+  int y0 = GUI_CONTENT_Y;
   char buf[64], sub[128];
 
   /* Ust istatistik karti: Cihaz / Gateway / Bu Cihaz */

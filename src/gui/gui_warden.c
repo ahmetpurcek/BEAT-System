@@ -10,7 +10,7 @@ static float g_scroll_alerts = 0;
 
 /* ========== WARDEN (IDS) ========== */
 void draw_panel_warden(int W, int H) {
-  int y0 = 86;
+  int y0 = GUI_CONTENT_Y;
   char buf[256];
 
   /* Severity sayaclari (IDS snapshot uzerinden) */

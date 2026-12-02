@@ -1245,12 +1245,10 @@ void draw_panel_sonar(int W, int H) {
         ps_resolve_spec();
     }
 
-    int y = 86;
+    int y = GUI_CONTENT_Y;
     int h = H - y - 12;
     int left_w = 392;
     int gap = 12;
-
-    DrawRectangle(0, y - 8, W, 1, ui_alpha(COLOR_BORDER, 60));
 
     /* Açılır liste açıkken alttaki tüm kontroller etkileşimsiz kalır. */
     g_ps_input_locked = g_ps_combo_open;

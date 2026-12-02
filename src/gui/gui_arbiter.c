@@ -1795,12 +1795,11 @@ void draw_panel_arbiter(int W, int H) {
   dui_job_reap();
   dui_prune_sel();
 
-  int y0 = 86;
-  /* Alt sekmeler SENTINEL ile ayni ortak subtab_bar() bilesenini kullanir:
-   * metne gore kompakt genislik, sola yasli, cerceveli aktif gosterge. */
+  int y0 = GUI_HEADER_H;
+  /* Alt sekmeler ust HUD paneliyle birebir ayni tasarimda (1px ayirici altinda) */
   const char *labels[3] = {"BLOCKLIST", "RATE LIMITER", "HISTORY"};
   Color cols[3] = {COLOR_RED, COLOR_CYAN, COLOR_GREEN};
-  int hit = subtab_bar(16, y0, labels, cols, 3, g_dec_subtab);
+  int hit = subtab_bar(W, 18, y0, labels, cols, 3, g_dec_subtab);
   if (hit >= 0) {
     g_dec_subtab = hit;
     g_dec_hist_open = 0;
@@ -1811,18 +1810,18 @@ void draw_panel_arbiter(int W, int H) {
   int en = arbiter_is_enabled();
   char b[96];
   snprintf(b, sizeof(b), "%d kural", arbiter_rule_count());
-  DrawTextC(b, W - 200, y0 + 8, 9, COLOR_TEXT_SEC);
-  draw_led((float)(W - 128), (float)(y0 + 13), 3.0f,
+  DrawTextC(b, W - 200, y0 + 10, 9, COLOR_TEXT_SEC);
+  draw_led((float)(W - 128), (float)(y0 + 15), 2.8f,
            en ? COLOR_GREEN : COLOR_RED, en);
-  DrawTextC(en ? "ACIK" : "KAPALI", W - 120, y0 + 8, 9,
+  DrawTextC(en ? "ACIK" : "KAPALI", W - 120, y0 + 10, 9,
             en ? COLOR_GREEN : COLOR_TEXT_DIM);
-  if (dui_mini_button((Rectangle){(float)(W - 66), (float)(y0 + 4), 50, 18},
+  if (dui_mini_button((Rectangle){(float)(W - 66), (float)(y0 + 6), 50, 18},
                        en ? "Kapat" : "Ac", en ? COLOR_RED : COLOR_GREEN, 1)) {
     arbiter_set_enabled(!en);
     dui_status_set(en ? "Arbiter kapatildi." : "Arbiter acildi.");
   }
 
-  int py = y0 + 34;
+  int py = y0 + GUI_SUBBAR_H + 8;
   int ph = H - py - 12;
   if (g_dec_subtab == 0) dui_draw_blocklist(16, py, W - 32, ph);
   else if (g_dec_subtab == 1) dui_draw_ratelimit(16, py, W - 32, ph);

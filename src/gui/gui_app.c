@@ -19,6 +19,27 @@ void gui_init(int width, int height) {
   SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
   InitWindow(1280, 720, "Ashwire");
 
+  /* Masaustu / gorev cubugu pencere ikonu (brand/png/icon varsa yuklenir) */
+  {
+    const char *app_dir = GetApplicationDirectory();
+    const char *icands[] = {
+      TextFormat("%s../brand/png/icon/ashwire-icon-dark-256px.png", app_dir),
+      TextFormat("%sbrand/png/icon/ashwire-icon-dark-256px.png", app_dir),
+      "brand/png/icon/ashwire-icon-dark-256px.png",
+      "../brand/png/icon/ashwire-icon-dark-256px.png",
+    };
+    for (int i = 0; i < (int)(sizeof(icands) / sizeof(icands[0])); i++) {
+      if (FileExists(icands[i])) {
+        Image icon = LoadImage(icands[i]);
+        if (icon.data) {
+          SetWindowIcon(icon);
+          UnloadImage(icon);
+        }
+        break;
+      }
+    }
+  }
+
   /* FLAG_WINDOW_MAXIMIZED bayragi raylib'de güvenilir çalışmıyor;
    * MaximizeWindow() ile açıkça maximize ediyoruz. */
   MaximizeWindow();
@@ -204,9 +225,8 @@ void gui_draw(void) {
   camera.zoom = g_ui_scale;
   BeginMode2D(camera);
 
-  /* Butun cizimler logical boyutlarda yapilir */
+  /* Butun cizimler logical boyutlarda yapilir (birlesik HUD + sekmeler) */
   draw_header(V_WIDTH);
-  draw_tabs(V_WIDTH);
 
   switch (g_active_tab) {
   case TAB_DASHBOARD:

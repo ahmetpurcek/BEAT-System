@@ -189,11 +189,11 @@ static int ps_switch(Rectangle r, int on, const char *label) {
 }
 
 /* Bölüm başlığı */
-static void ps_section(int x, int y, const char *title, const char *hint) {
+static void ps_section(int x, int y, int w, const char *title, const char *hint) {
     DrawRectangle(x, y + 2, 3, 9, COLOR_ACCENT);
     DrawTextC(title, x + 9, y, 9, COLOR_TEXT);
     if (hint && hint[0])
-        DrawTextC(hint, x + 320 - ui_text_w(hint, 7), y + 1, 7, COLOR_TEXT_DIM);
+        DrawTextC(hint, x + w - ui_text_w(hint, 7), y + 2, 7, COLOR_TEXT_DIM);
 }
 
 /* Aynı anda tek alan düzenlenebilen metin kutusu */
@@ -512,10 +512,10 @@ static void ps_draw_left(int x, int y, int w, int h) {
     /* --- 1. Hedefler --- */
     char hint[48];
     snprintf(hint, sizeof(hint), "%d seçili", g_ps_sel_n);
-    ps_section(cx, cy, "HEDEFLER", hint);
+    ps_section(cx, cy, cw, "HEDEFLER", hint);
     cy += 14;
 
-    int list_h = g_ps_adv_open ? 82 : 102;
+    int list_h = 102;
     Rectangle lb = {(float)cx, (float)cy, (float)cw, (float)list_h};
     DrawRectangleRounded(lb, 0.03f, 4, (Color){18, 18, 20, 255});
     DrawRectangleRoundedLinesEx(lb, 0.03f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
@@ -613,7 +613,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     cy += 14;
 
     /* --- 2. Tarama tipi --- */
-    ps_section(cx, cy, "TARAMA TİPİ", "gerçek protokol");
+    ps_section(cx, cy, cw, "TARAMA TİPİ", "gerçek protokol");
     cy += 14;
 
     static const char *const types[] = {
@@ -636,7 +636,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
         if (g_ps_type_sel == 2) g_ps_frag = 1;
         ps_resolve_spec();
     }
-    cy += 24;
+    cy += 38;
 
     /* --- 3. Portlar --- */
     char phint[48];
@@ -648,7 +648,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     } else {
         snprintf(phint, sizeof(phint), "aralık");
     }
-    ps_section(cx, cy, "PORTLAR", phint);
+    ps_section(cx, cy, cw, "PORTLAR", phint);
     cy += 14;
 
     int prot = ps_ports_are_protocols();
@@ -742,7 +742,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     cy += 12;
 
     /* --- 4. Timing --- */
-    ps_section(cx, cy, "ZAMANLAMA", portscan_timing_name(g_ps_timing));
+    ps_section(cx, cy, cw, "ZAMANLAMA", portscan_timing_name(g_ps_timing));
     cy += 14;
 
     int tw = (cw - 5 * 3) / 6;
@@ -753,7 +753,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
                     COLOR_ACCENT2, 1))
             g_ps_timing = i;
     }
-    cy += 22;
+    cy += 30;
 
     int adv = ps_switch((Rectangle){(float)(cx + cw - 30), (float)cy, 30, 14},
                         g_ps_adv_open, "Gelişmiş (rate/decoy/MAC/frag)");

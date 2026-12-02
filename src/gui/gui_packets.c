@@ -107,9 +107,11 @@ void draw_panel_packets(int W, int H) {
     int result_w = W - 24 - ctrl_w - 8;
 
     /* --- Sol panel: Kontroller --- */
+    int lx = 24;
+    int lw = ctrl_w - 24; /* sol/sag esit 12px ic bosluk */
     DrawRoundedPanel((Rectangle){12, py, ctrl_w, panel_h}, COLOR_PANEL,
                      ui_alpha(COLOR_BORDER, 150));
-    draw_panel_title(18, py + 8, "Paket İzleme", 13, COLOR_ACCENT);
+    draw_panel_title(lx, py + 8, "Paket İzleme", 13, COLOR_ACCENT);
 
     int capture_for_this =
         (g_capture_all ||
@@ -129,23 +131,23 @@ void draw_panel_packets(int W, int H) {
       Color mc = (mode == 2) ? COLOR_GREEN
                 : (mode == 1) ? COLOR_AMBER
                 : (Color){120, 114, 108, 255};
-      draw_led(30, cy + 6, 4, mc, mode != 0);
-      DrawTextC("Mod:", 40, cy + 1, 9, COLOR_TEXT_DIM);
-      DrawTextC(mstr, 40 + ui_text_w("Mod:", 9) + 8, cy + 1, 9, mc);
+      draw_led((float)(lx + 6), (float)(cy + 6), 4, mc, mode != 0);
+      DrawTextC("Mod:", lx + 16, cy + 1, 9, COLOR_TEXT_DIM);
+      DrawTextC(mstr, lx + 16 + ui_text_w("Mod:", 9) + 8, cy + 1, 9, mc);
       char ownm[MAX_MAC_LEN];
       if (full_monitor_own_mac(ownm, sizeof(ownm)) == 0) {
-        DrawTextC(ownm, 12 + ctrl_w - ui_text_w(ownm, 7) - 12, cy + 3, 7,
+        DrawTextC(ownm, lx + lw - ui_text_w(ownm, 7), cy + 3, 7,
                   COLOR_TEXT_DIM);
       }
       cy += 18;
     }
 
     /* --- Hedef IP secimi (scrollable liste) --- */
-    DrawTextC("Hedef:", 24, cy, 10, COLOR_TEXT_SEC);
+    DrawTextC("Hedef:", lx, cy, 10, COLOR_TEXT_SEC);
     if (g_nm_target[0]) {
-      int chip_x = 24 + ui_text_w("Hedef:", 10) + 8;
+      int chip_x = lx + ui_text_w("Hedef:", 10) + 8;
       int chip_w = ui_text_w(g_nm_target, 10) + 16;
-      int max_cw = (12 + ctrl_w - 12) - chip_x;
+      int max_cw = (lx + lw) - chip_x;
       if (chip_w > max_cw) chip_w = max_cw;
       DrawRectangleRounded((Rectangle){(float)chip_x, (float)(cy - 3),
                                        (float)chip_w, 16},
@@ -158,9 +160,7 @@ void draw_panel_packets(int W, int H) {
     cy += 18;
 
     int ip_list_h = 100;
-    int ip_list_w = 236;
-    if (ip_list_w > ctrl_w - 28) ip_list_w = ctrl_w - 28;
-    Rectangle ip_area = {20, cy, ip_list_w, ip_list_h};
+    Rectangle ip_area = {(float)lx, (float)cy, (float)lw, (float)ip_list_h};
     DrawRectangleRounded(ip_area, 0.04f, 4, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx(ip_area, 0.04f, 4, 1.0f,
                                 ui_alpha(COLOR_BORDER, 90));
@@ -184,7 +184,8 @@ void draw_panel_packets(int W, int H) {
       int iy = cy + i * item_h - (int)g_scroll_nm_devices;
       if (iy + item_h < cy || iy > cy + ip_list_h)
         continue;
-      Rectangle db = {22, iy + 1, ip_list_w - 16, item_h - 2};
+      Rectangle db = {(float)(lx + 2), (float)(iy + 1), (float)(lw - 16),
+                      (float)(item_h - 2)};
       int sel = (strcmp(g_nm_target, g_mon_ips[i]) == 0);
       int hov = CheckCollisionPointRec(GetMousePosition(), db);
       if (sel)
@@ -207,14 +208,14 @@ void draw_panel_packets(int W, int H) {
     }
     if (g_mon_count == 0)
       DrawTextC("Liste boş: izleme listesine cihaz ekleyin.",
-                22, cy + item_h - 2, 8, ui_alpha(COLOR_TEXT_DIM, 160));
+                lx + 6, cy + item_h - 2, 8, ui_alpha(COLOR_TEXT_DIM, 160));
     EndScissorMode();
     draw_custom_scrollbar(ip_area.x + ip_area.width - 10, ip_area.y, 10,
                           ip_list_h, ip_rows * item_h,
                           &g_scroll_nm_devices);
     cy += ip_list_h + 8;
 
-    DrawRectangle(24, cy, ctrl_w - 40, 1, ui_alpha(COLOR_BORDER, 140));
+    DrawRectangle(lx, cy, lw, 1, ui_alpha(COLOR_BORDER, 140));
     cy += 8;
 
     /* --- Paket akisi kontrolleri (izleme yalnizca Alarm Merkezi'nden durur) --- */
@@ -255,7 +256,7 @@ void draw_panel_packets(int W, int H) {
       int fwd6 = arp_spoof_ipv6_forward_status();
       int wlan = (g_scan.local_iface[0] == 'w' && g_scan.local_iface[1] == 'l');
 
-      DrawRectangle(24, cy, ctrl_w - 40, 1, ui_alpha(COLOR_BORDER, 140));
+      DrawRectangle(lx, cy, lw, 1, ui_alpha(COLOR_BORDER, 140));
       cy += 8;
 
       if (spoof_on) {
@@ -299,12 +300,12 @@ void draw_panel_packets(int W, int H) {
       cy += 4;
     }
 
-    DrawRectangle(24, cy, ctrl_w - 40, 1, ui_alpha(COLOR_BORDER, 140));
+    DrawRectangle(lx, cy, lw, 1, ui_alpha(COLOR_BORDER, 140));
     cy += 8;
 
     /* --- Kendi ARP trafigini gizle (toggle) + PCAP disk kaydi --- */
     if (capture_for_this) {
-      Rectangle tog = {24, cy, ctrl_w - 40, 20};
+      Rectangle tog = {(float)lx, (float)cy, (float)lw, 20};
       int th = CheckCollisionPointRec(GetMousePosition(), tog);
       Rectangle box = {28, cy + 5, 10, 10};
       if (g_nm_hide_own_arp) {
@@ -459,8 +460,8 @@ void draw_panel_packets(int W, int H) {
     /* Sol panel alt bilgi alani (paket turu legendi) */
     if (show_packets) {
       int ly = py + panel_h - 100;
-      DrawRectangle(24, ly, ctrl_w - 40, 1, ui_alpha(COLOR_BORDER, 120));
-      DrawTextC("AKTİVİTE (son 12)", 24, ly + 8, 8, COLOR_TEXT_DIM);
+      DrawRectangle(lx, ly, lw, 1, ui_alpha(COLOR_BORDER, 120));
+      DrawTextC("AKTİVİTE (son 12)", lx, ly + 8, 8, COLOR_TEXT_DIM);
 
       char slots[512];
       int nslots = full_monitor_activity_slots(slots, sizeof(slots));

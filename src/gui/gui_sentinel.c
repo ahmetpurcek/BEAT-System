@@ -475,7 +475,7 @@ void gui_camera_draw_list_panel(int rx, int ry, int rw, int rh) {
   draw_panel_title(rx + 10, ry + 10, "KAMERA LİSTESİ", 12, COLOR_ACCENT);
   {
     char cnt[40]; snprintf(cnt, sizeof(cnt), "%d", g_cam_n);
-    int cw = gc_text_w(cnt, 9) + 10;
+    int cw = gc_text_w(cnt, 9) + 12;
     draw_badge(rx + rw - 10 - cw, ry + 7, cnt, 9, COLOR_ACCENT);
   }
   int bw = (rw - 24) / 2;
@@ -532,7 +532,14 @@ void gui_camera_draw_list_panel(int rx, int ry, int rw, int rh) {
                 dim ? COLOR_TEXT_DIM : COLOR_TEXT);
       const char *sub = dim ? "Olası cihaz, tanımlanamadı" :
                               (e->vendor[0]?e->vendor:(e->mac[0]?e->mac:""));
-      if (sub[0]) DrawTextC(sub, (int)row.x+18, (int)fy+15, 7, COLOR_TEXT_DIM);
+      if (sub[0]) {
+        int sub_max = (xbtn_x - st_w - 12) - ((int)row.x + 18);
+        if (sub_max > 16) {
+          char sfit[96];
+          sn_clip(sub, sfit, sizeof(sfit), sub_max, 7);
+          DrawTextC(sfit, (int)row.x+18, (int)fy+15, 7, COLOR_TEXT_DIM);
+        }
+      }
       DrawTextC(st, xbtn_x-st_w-6, (int)fy+6, 8, sc);
       Rectangle xr = {row.x+row.width-14, fy+2, 12, 12};
       if (CheckCollisionPointRec(mp,xr)) {
@@ -628,7 +635,7 @@ static void sn_draw_cam_detail(int rx, int ry, int rw, int rh) {
   draw_panel_title(rx + 12, ry + 10, title, 12, COLOR_ACCENT);
   {
     const char *st = gc_state_text(e->state);
-    int sw = gc_text_w(st, 9) + 10;
+    int sw = gc_text_w(st, 9) + 12;
     draw_badge(rx + rw - sw - 12, ry + 9, st, 9, gc_state_color(e->state));
   }
 
@@ -894,7 +901,7 @@ static void sn_draw_engine(int W, int py, int panel_h) {
   DrawTextC(run_txt, x + 14, y, 10, run_clr);
   char pct[32];
   snprintf(pct, sizeof(pct), "%%%d", st.progress);
-  DrawTextC(pct, x + cw - MeasureText(pct, 9), y + 1, 9, COLOR_TEXT_SEC);
+  DrawTextC(pct, x + cw - gc_text_w(pct, 9), y + 1, 9, COLOR_TEXT_SEC);
   y += 16;
 
   DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)cw, 6.0f}, 0.5f, 4,
@@ -948,7 +955,11 @@ static void sn_draw_engine(int W, int py, int panel_h) {
                    g_sn_pivot ? COLOR_RED : COLOR_TEXT_DIM, 1))
     g_sn_pivot = !g_sn_pivot;
   y += 20;
-  DrawTextC("Pivot etkilesimlidir - yalnizca yetkili testte acin.", x, y, 8, COLOR_RED);
+  {
+    char pfit[128];
+    sn_clip("Pivot etkilesimlidir - yalnizca yetkili testte acin.", pfit, sizeof(pfit), cw, 8);
+    DrawTextC(pfit, x, y, 8, COLOR_RED);
+  }
   y += 18;
 
   /* Fuzz / cloud (faz5-6): yalnizca yetkili testte, varsayilan acik. */
@@ -997,9 +1008,10 @@ static void sn_draw_engine(int W, int py, int panel_h) {
   }
   if (st.report_path[0]) {
     char fit[220];
-    sn_clip(st.report_path, fit, sizeof(fit), cw, 8);
+    int rlw = gc_text_w("Rapor: ", 8);
+    sn_clip(st.report_path, fit, sizeof(fit), cw - rlw, 8);
     DrawTextC("Rapor: ", x, y, 8, COLOR_TEXT_DIM);
-    DrawTextC(fit, x + MeasureText("Rapor: ", 8), y, 8, COLOR_GREEN);
+    DrawTextC(fit, x + rlw, y, 8, COLOR_GREEN);
   }
 
   /* --- Sag taraf: fazlar + log + bulgular --- */
@@ -1028,7 +1040,7 @@ static void sn_draw_engine(int W, int py, int panel_h) {
     snprintf(nm, sizeof(nm), "%s", sn_phase_name((SnPhase)p));
     sn_clip(nm, fit, sizeof(fit), pcw - 62, 9);
     DrawTextC(fit, px + 12, pyy, 9, ps == SPS_PENDING ? COLOR_TEXT_DIM : COLOR_TEXT);
-    DrawTextC(sn_phase_state_text(ps), px + pcw - MeasureText(sn_phase_state_text(ps), 8),
+    DrawTextC(sn_phase_state_text(ps), px + pcw - gc_text_w(sn_phase_state_text(ps), 8),
               pyy + 1, 8, pc);
   }
 
@@ -1105,7 +1117,7 @@ static void sn_draw_engine(int W, int py, int panel_h) {
       DrawTextC(fit, (int)fr.x + 10, ry2 + 2, 9, COLOR_TEXT);
       char cv[48];
       snprintf(cv, sizeof(cv), "%.1f  %s", f->cvss, f->severity[0] ? f->severity : "-");
-      DrawTextC(cv, (int)(fr.x + fr.width - MeasureText(cv, 8) - 6), ry2 + 3, 8, sc);
+      DrawTextC(cv, (int)(fr.x + fr.width - gc_text_w(cv, 8) - 6), ry2 + 3, 8, sc);
     }
     EndScissorMode();
   }
@@ -1143,7 +1155,7 @@ void draw_panel_sentinel(int W, int H) {
   }
   if (g_active_tab == TAB_SENTINEL && sn_toast_last[0] &&
       GetTime() - sn_toast_t < 6.0) {
-    int tw = MeasureText(sn_toast_last, 9) + 20;
+    int tw = gc_text_w(sn_toast_last, 9) + 20;
     if (tw > W - 48) tw = W - 48;
     DrawRectangleRounded((Rectangle){(float)(W - tw - 24), (float)(py + panel_h - 26),
                                      (float)tw, 22.0f}, 0.5f, 4,

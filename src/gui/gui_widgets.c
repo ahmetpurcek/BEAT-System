@@ -162,7 +162,7 @@ void draw_panel_title(int x, int y, const char *title, int size,
 
 /* Saydam dolgulu rozet (yazi genisligine gore) */
 void draw_badge(int x, int y, const char *text, int size, Color color) {
-  int w = MeasureText(text, size) + 12;
+  int w = ui_text_w(text, size) + 12;
   DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)w, size + 6},
                        0.5f, 4, ui_alpha(color, 26));
   DrawRectangleRoundedLinesEx(

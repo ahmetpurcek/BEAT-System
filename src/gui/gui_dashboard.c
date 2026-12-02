@@ -52,14 +52,14 @@ void draw_header(int W) {
   /* Saga yasli durum kumesi */
   char clock[16];
   time_now_hms(clock, sizeof(clock));
-  int cw = MeasureText(clock, 14);
+  int cw = ui_text_w(clock, 14);
 
   /* Izleme durumu + baslat/durdur butonu (Alarm Merkezi'nden tasindi) */
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
   const char *stt = (g_ids.running && monitoring) ? "AKTİF İZLEME" : "PASIF";
   Rectangle mon_btn = {(float)(W - cw - 40 - 100), 12.0f, 100.0f, 24.0f};
-  int stw = MeasureText(stt, 8);
+  int stw = ui_text_w(stt, 8);
   int stx = (int)mon_btn.x - 8 - stw; /* durum yazisinin sol kenari */
   draw_led((float)(stx - 11), 24.0f, 3.5f, stc, monitoring);
   DrawTextC(stt, stx, 19, 8, stc);
@@ -80,10 +80,13 @@ void draw_header(int W) {
         capture_start_all();
     }
   }
-  /* Bos liste uyarisi: buton izleme baslatamaz, nedenini goster */
-  if (g_mon_notice[0] && (GetTime() - g_mon_notice_ts) < 4.0)
-    DrawTextC(g_mon_notice, (int)mon_btn.x, (int)mon_btn.y + 26, 8,
-              COLOR_AMBER);
+  /* Bos liste uyarisi: sag kenardan tasmayacak sekilde saga yasli */
+  if (g_mon_notice[0] && (GetTime() - g_mon_notice_ts) < 4.0) {
+    int nw = ui_text_w(g_mon_notice, 8);
+    int nx = W - 14 - nw;
+    if (nx < 12) nx = 12;
+    DrawTextC(g_mon_notice, nx, (int)mon_btn.y + 26, 8, COLOR_AMBER);
+  }
 
   /* Arayuz + IP cipi */
   if (g_scan.local_iface[0]) {
@@ -91,7 +94,7 @@ void draw_header(int W) {
     snprintf(chip, sizeof(chip), "%s  |  %s",
              g_scan.local_iface[0] ? g_scan.local_iface : "-",
              g_scan.local_ip[0] ? g_scan.local_ip : "-");
-    int ipw = MeasureText(chip, 9) + 18;
+    int ipw = ui_text_w(chip, 9) + 18;
     int ipx = stx - 18 - ipw - 10; /* 18: durum LED'i icin bosluk */
     DrawRectangleRounded((Rectangle){(float)ipx, 14, (float)ipw, 20}, 0.5f, 4,
                          COLOR_HEADER_BG);
@@ -162,10 +165,13 @@ void draw_stat_card(Rectangle r, const char *label, const char *value,
     char s[96];
     strncpy(s, sub, sizeof(s) - 1);
     s[sizeof(s) - 1] = '\0';
-    int sw = MeasureText(s, 10);
+    int sw = ui_text_w(s, 10);
     while (sw > r.width - 22 && strlen(s) > 1) {
-      s[strlen(s) - 1] = '\0';
-      sw = MeasureText(s, 10);
+      size_t n = strlen(s) - 1;
+      s[n] = '\0';
+      while (n > 0 && (((unsigned char)s[n - 1]) & 0xC0) == 0x80)
+        s[--n] = '\0';
+      sw = ui_text_w(s, 10);
     }
     DrawTextC(s, r.x + 13, r.y + 46, 10, COLOR_TEXT_SEC);
   }
@@ -197,7 +203,7 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
   int mah = CheckCollisionPointRec(GetMousePosition(), mab);
   DrawRectangleRounded(mab, 0.3f, 6, ui_alpha(COLOR_ACCENT, mah ? 100 : 55));
   DrawRectangleRoundedLinesEx(mab, 0.3f, 6, 1.0f, ui_alpha(COLOR_ACCENT, 190));
-  DrawTextC("TÜMÜNÜ EKLE", mab.x + (abw - MeasureText("TÜMÜNÜ EKLE", 9)) / 2,
+  DrawTextC("TÜMÜNÜ EKLE", mab.x + (abw - ui_text_w("TÜMÜNÜ EKLE", 9)) / 2,
             ry + 41, 9, COLOR_TEXT);
   if (mah && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
     for (int i = 0; i < g_scan.device_count; i++) {
@@ -210,7 +216,7 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
   Color mcc = (g_mon_count > 0) ? COLOR_RED : COLOR_TEXT_DIM;
   DrawRectangleRounded(mcb, 0.3f, 6, ui_alpha(mcc, mch ? 70 : 16));
   DrawRectangleRoundedLinesEx(mcb, 0.3f, 6, 1.0f, ui_alpha(mcc, mch ? 220 : 50));
-  DrawTextC("BOŞALT", mcb.x + (abw - MeasureText("BOŞALT", 9)) / 2, ry + 41, 9,
+  DrawTextC("BOŞALT", mcb.x + (abw - ui_text_w("BOŞALT", 9)) / 2, ry + 41, 9,
             g_mon_count > 0 ? COLOR_TEXT : ui_alpha(COLOR_TEXT_DIM, 150));
   if (mch && g_mon_count > 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
     g_mon_count = 0;
@@ -271,7 +277,7 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
     DrawRectangleRoundedLinesEx(xb, 0.3f, 4, 1.0f,
                                 xhov ? ui_alpha(COLOR_RED, 220)
                                      : ui_alpha(COLOR_RED, 50));
-    DrawTextC("X", xb.x + (24 - MeasureText("X", 10)) / 2, iy + 11, 10,
+    DrawTextC("X", xb.x + (24 - ui_text_w("X", 10)) / 2, iy + 11, 10,
               xhov ? COLOR_RED : ui_alpha(COLOR_RED, 150));
     if (xhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       mon_list_remove_at(i);
@@ -431,11 +437,11 @@ void draw_panel_dashboard(int W, int H) {
       continue;
     }
 
-    int tagw = MeasureText(tag, 7) + 10;
+    int tagw = ui_text_w(tag, 7) + 10;
     DrawRectangleRounded(
         (Rectangle){mbtn.x - tagw - 6, iy + 6, tagw, 12}, 0.5f, 4,
         ui_alpha(tagc, 18));
-    DrawTextC(tag, mbtn.x - tagw, iy + 8, 7, tagc);
+    DrawTextC(tag, mbtn.x - tagw - 1, iy + 8, 7, tagc);
 
     int can_toggle = blk_eng && !is_gw && !is_local;
     Rectangle tbtn = {btn_x, iy + 8, 36, 22};
@@ -446,7 +452,7 @@ void draw_panel_dashboard(int W, int H) {
       DrawRectangleRounded(tbtn, 0.3f, 6, ui_alpha(bcol, bhov ? 150 : 80));
       DrawRectangleRoundedLinesEx(tbtn, 0.3f, 6, 1.0f, ui_alpha(bcol, 235));
       DrawTextC(is_blk ? "AÇ" : "KES",
-                tbtn.x + (36 - MeasureText(is_blk ? "AÇ" : "KES", 8)) / 2,
+                tbtn.x + (36 - ui_text_w(is_blk ? "AÇ" : "KES", 8)) / 2,
                 iy + 15, 8, COLOR_TEXT);
       if (bhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         /* KES/AC — satir secimini tetikleme */
@@ -458,7 +464,7 @@ void draw_panel_dashboard(int W, int H) {
       /* Ag gecidi / bu cihaz engellenemez: pasif buton */
       DrawRectangleRounded(tbtn, 0.3f, 6, (Color){255, 255, 255, 10});
       DrawTextC(is_blk ? "AÇ" : "KES",
-                tbtn.x + (36 - MeasureText(is_blk ? "AÇ" : "KES", 8)) / 2,
+                tbtn.x + (36 - ui_text_w(is_blk ? "AÇ" : "KES", 8)) / 2,
                 iy + 15, 8, ui_alpha(COLOR_TEXT_DIM, 120));
     }
 
@@ -492,7 +498,7 @@ void draw_panel_dashboard(int W, int H) {
     const char *mst = blk_eng ? "MOTOR AKTIF" : "MOTOR YOK";
     Color msc = blk_eng ? COLOR_GREEN : COLOR_RED;
     draw_led(blk_x + blk_w - 20, blk_top + 13, 2.0f, msc, 0);
-    DrawTextC(mst, blk_x + blk_w - 20 - MeasureText(mst, 7) - 8, blk_top + 9,
+    DrawTextC(mst, blk_x + blk_w - 20 - ui_text_w(mst, 7) - 8, blk_top + 9,
               7, msc);
     DrawRectangle(blk_x + 6, blk_top + 24, blk_w - 12, 1,
                   ui_alpha(COLOR_BORDER, 110));
@@ -507,7 +513,8 @@ void draw_panel_dashboard(int W, int H) {
                 blk_x + 10, blist_top, 8,
                 blk_eng ? COLOR_TEXT_DIM : ui_alpha(COLOR_RED, 170));
     } else {
-      float max_blk = blk_n * 22 - (blist_h - 2);
+      int blk_row_h = 30;
+      float max_blk = blk_n * blk_row_h - (blist_h - 2);
       if (max_blk < 0) max_blk = 0;
       if (g_scroll_blk > max_blk)
         g_scroll_blk = max_blk;
@@ -522,27 +529,27 @@ void draw_panel_dashboard(int W, int H) {
       BeginScissorModeScaled(blk_x, blist_top, blk_w, blist_h);
       for (int i = 0; i < blk_n; i++) {
         ArpBlockEntry *be = &g_arp_block.entries[i];
-        int by = blist_top + i * 22 - (int)g_scroll_blk;
-        if (by + 22 < blist_top || by > blist_top + blist_h)
+        int by = blist_top + i * blk_row_h - (int)g_scroll_blk;
+        if (by + blk_row_h < blist_top || by > blist_top + blist_h)
           continue;
-        Rectangle brow = {blk_x + 6, by, blk_w - 22, 20};
+        Rectangle brow = {blk_x + 6, by, blk_w - 22, blk_row_h - 2};
         int bhov = CheckCollisionPointRec(GetMousePosition(), brow);
         if (bhov)
           DrawRectangleRounded(brow, 0.1f, 4, ui_alpha(COLOR_RED, 20));
-        DrawTextC(be->ip, brow.x + 6, by + 2, 9, COLOR_RED);
+        DrawTextC(be->ip, brow.x + 6, by + 4, 9, COLOR_RED);
         char bl2[96];
         snprintf(bl2, sizeof(bl2), "%s  |  %s",
                  be->mac[0] ? be->mac : "--:--:--:--:--:--",
                  be->blocked_at[0] ? be->blocked_at : "--:--:--");
-        DrawTextC(bl2, brow.x + 6, by + 13, 7, COLOR_TEXT_DIM);
-        Rectangle rbtn = {brow.x + brow.width - 64, by + 2, 60, 18};
+        DrawTextC(bl2, brow.x + 6, by + 16, 7, COLOR_TEXT_DIM);
+        Rectangle rbtn = {brow.x + brow.width - 64, by + 5, 60, 18};
         int rhov = CheckCollisionPointRec(GetMousePosition(), rbtn);
         DrawRectangleRounded(rbtn, 0.25f, 4,
                              ui_alpha(COLOR_GREEN, rhov ? 100 : 50));
         DrawRectangleRoundedLinesEx(rbtn, 0.25f, 4, 1.0f,
                                     ui_alpha(COLOR_GREEN, 160));
-        DrawTextC("GERİ AL", rbtn.x + (60 - MeasureText("GERİ AL", 8)) / 2,
-                  by + 5, 8, COLOR_TEXT);
+        DrawTextC("GERİ AL", rbtn.x + (60 - ui_text_w("GERİ AL", 8)) / 2,
+                  by + 10, 8, COLOR_TEXT);
         if (rhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
           arp_block_set(be->ip, be->mac, 0);
           arp_block_get_snapshot(&g_arp_block);
@@ -550,7 +557,7 @@ void draw_panel_dashboard(int W, int H) {
       }
       EndScissorMode();
       draw_custom_scrollbar(blk_x + blk_w - 10, blist_top, 10, blist_h,
-                            blk_n * 22, &g_scroll_blk);
+                            blk_n * blk_row_h, &g_scroll_blk);
     }
   }
 
@@ -643,7 +650,7 @@ static void draw_right_panel_logs(int rx, int ry, int rw, int rh) {
 
   char sc[32];
   snprintf(sc, sizeof(sc), "Oturum #%d", g_scan.scan_count);
-  int scw = MeasureText(sc, 9);
+  int scw = ui_text_w(sc, 9);
   DrawTextC(sc, rx + rw - scw - 14, ry + 12, 9, COLOR_TEXT_DIM);
 
   /* Terminal gorunumu: basligin altinda terminal zemini */
@@ -762,10 +769,13 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
       vbuf[sizeof(vbuf) - 1] = '\0';
       int maxw = rw - 180;
       if (maxw > 10) {
-        int vw = MeasureText(vbuf, 10);
+        int vw = ui_text_w(vbuf, 10);
         while (vw > maxw && strlen(vbuf) > 2) {
-          vbuf[strlen(vbuf) - 1] = '\0';
-          vw = MeasureText(vbuf, 10);
+          size_t n = strlen(vbuf) - 1;
+          vbuf[n] = '\0';
+          while (n > 0 && (((unsigned char)vbuf[n - 1]) & 0xC0) == 0x80)
+            vbuf[--n] = '\0';
+          vw = ui_text_w(vbuf, 10);
         }
       }
       DrawTextC(vbuf, rx + 160, cy, 10, rows[i].c);
@@ -782,11 +792,11 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
     int fx = rx + 16;
     if (is_gw) {
       draw_badge(fx, cy, "Ağ geçidi", 8, COLOR_AMBER);
-      fx += MeasureText("Ağ geçidi", 8) + 26;
+      fx += ui_text_w("Ağ geçidi", 8) + 22;
     }
     if (is_local) {
       draw_badge(fx, cy, "Yerel cihaz", 8, COLOR_GREEN);
-      fx += MeasureText("Yerel cihaz", 8) + 26;
+      fx += ui_text_w("Yerel cihaz", 8) + 22;
     }
     cy += 26;
 
@@ -802,7 +812,7 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
     Color mncol = mon_in ? COLOR_RED : COLOR_GREEN;
     DrawRectangleRounded(monb, 0.3f, 6, ui_alpha(mncol, mnhov ? 100 : 55));
     DrawRectangleRoundedLinesEx(monb, 0.3f, 6, 1.0f, ui_alpha(mncol, 200));
-    DrawTextC(mlab, rx + 16 + (200 - MeasureText(mlab, 10)) / 2, cy + 8, 10,
+    DrawTextC(mlab, rx + 16 + (200 - ui_text_w(mlab, 10)) / 2, cy + 8, 10,
               COLOR_TEXT);
     if (mnhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       mon_list_toggle(dev->ip);
@@ -828,7 +838,7 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
       Color abcol = blk_act ? COLOR_GREEN : COLOR_RED;
       DrawRectangleRounded(abtn, 0.3f, 6, ui_alpha(abcol, abhov ? 100 : 55));
       DrawRectangleRoundedLinesEx(abtn, 0.3f, 6, 1.0f, ui_alpha(abcol, 200));
-      DrawTextC(alab, rx + 16 + (200 - MeasureText(alab, 10)) / 2, cy + 8, 10,
+      DrawTextC(alab, rx + 16 + (200 - ui_text_w(alab, 10)) / 2, cy + 8, 10,
                 COLOR_TEXT);
       if (abhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         arp_block_set(dev->ip, dev->mac, blk_act ? 0 : 1);
@@ -838,7 +848,7 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
       DrawRectangleRounded(abtn, 0.3f, 6, (Color){255, 255, 255, 10});
       DrawRectangleRoundedLinesEx(abtn, 0.3f, 6, 1.0f,
                                   ui_alpha(COLOR_TEXT_DIM, 60));
-      DrawTextC(alab, rx + 16 + (200 - MeasureText(alab, 10)) / 2, cy + 8, 10,
+      DrawTextC(alab, rx + 16 + (200 - ui_text_w(alab, 10)) / 2, cy + 8, 10,
                 ui_alpha(COLOR_TEXT_DIM, 130));
     }
     const char *ahint;

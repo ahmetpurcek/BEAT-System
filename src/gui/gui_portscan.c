@@ -17,7 +17,7 @@
 
 /* ================= Durum ================= */
 #define PS_UI_ROW_H        20
-#define PS_UI_TARGET_H     36
+#define PS_UI_TARGET_H     42
 
 static int  g_ps_init_done = 0;
 
@@ -515,7 +515,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     ps_section(cx, cy, "HEDEFLER", hint);
     cy += 14;
 
-    int list_h = g_ps_adv_open ? 76 : 100;
+    int list_h = g_ps_adv_open ? 82 : 102;
     Rectangle lb = {(float)cx, (float)cy, (float)cw, (float)list_h};
     DrawRectangleRounded(lb, 0.03f, 4, (Color){18, 18, 20, 255});
     DrawRectangleRoundedLinesEx(lb, 0.03f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
@@ -787,11 +787,14 @@ static void ps_draw_left(int x, int y, int w, int h) {
                                    (float)(colw - 58), 18},
                        fields[i].buf, fields[i].sz);
         }
-        int fx = cx + (colw + 10);
-        int fy = cy + 3 * 22;
-        g_ps_mac_spoof = ps_switch((Rectangle){(float)(fx + colw - 30),
+        int fy = cy + 4 * 22;
+        g_ps_mac_spoof = ps_switch((Rectangle){(float)(cx + colw - 30),
                                                (float)(fy + 2), 30, 14},
                                    g_ps_mac_spoof, "MAC spoof");
+        g_ps_adaptive = ps_switch((Rectangle){(float)(cx + cw - 30),
+                                              (float)(fy + 2), 30, 14},
+                                  g_ps_adaptive, "Adaptif RTT timeout");
+        fy += 20;
         int frag_eff = (g_ps_frag || g_ps_type_sel == 2);
         int frag_new = ps_switch((Rectangle){(float)(cx + colw - 30),
                                              (float)(fy + 2), 30, 14},
@@ -800,34 +803,32 @@ static void ps_draw_left(int x, int y, int w, int h) {
             if (!frag_new && g_ps_type_sel == 2) g_ps_type_sel = 1; /* düz SYN */
             g_ps_frag = frag_new;
         }
-        fy += 18;
-        g_ps_adaptive = ps_switch((Rectangle){(float)(cx + cw - 30),
-                                              (float)(fy + 2), 30, 14},
-                                  g_ps_adaptive, "Adaptif RTT timeout");
-        fy += 18;
         g_ps_version = ps_switch((Rectangle){(float)(cx + cw - 30),
                                              (float)(fy + 2), 30, 14},
                                  g_ps_version, "Sürüm tespiti (nmap -sV)");
-        cy += 5 * 22 + 2;
+        cy = fy + 20;
     }
 
-    /* --- Alt: mod + başlat/durdur --- */
-    int by = y + h - 62;
-    DrawRectangle((float)cx, (float)(by - 8), (float)cw, 1,
-                  ui_alpha(COLOR_BORDER, 90));
+    /* --- Alt: mod (çizginin üstünde) + başlat/durdur (çizginin altında) --- */
+    int by = y + h - 38;
+    int div_y = by - 8;
+    int mode_y = cy + 8;
+    if (mode_y + 20 > div_y - 6) mode_y = div_y - 26;
 
     /* Mod secicileri satiri ikiye bolmez: metin + 32px dolgu, sola yasli. */
     int mpw = ui_text_w("PARALEL", 8) + 32;
     int mqw = ui_text_w("SIRALI KUYRUK", 8) + 32;
     if (mpw < 90) mpw = 90;
     if (mqw < 104) mqw = 104;
-    if (ps_chip((Rectangle){(float)cx, (float)by, (float)mpw, 20},
+    if (ps_chip((Rectangle){(float)cx, (float)mode_y, (float)mpw, 20},
                 "PARALEL", g_ps_mode == PS_MODE_PARALLEL, COLOR_CYAN, 1))
         g_ps_mode = PS_MODE_PARALLEL;
-    if (ps_chip((Rectangle){(float)(cx + mpw + 6), (float)by, (float)mqw, 20},
+    if (ps_chip((Rectangle){(float)(cx + mpw + 6), (float)mode_y, (float)mqw, 20},
                 "SIRALI KUYRUK", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_CYAN, 1))
         g_ps_mode = PS_MODE_SEQUENTIAL;
-    by += 24;
+
+    DrawRectangle((float)cx, (float)div_y, (float)cw, 1,
+                  ui_alpha(COLOR_BORDER, 90));
 
     run = portscan_is_running();
     /* Iki dugme de metne gore boyutlanir ve sola yasli durur:
@@ -978,7 +979,7 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
             frac = (float)g_ps_sums[i].total_scanned /
                    (float)g_ps_sums[i].total_target_ports;
         if (frac > 1.0f) frac = 1.0f;
-        Rectangle pbg = {row.x + 8, row.y + 29, pw, 3};
+        Rectangle pbg = {row.x + 8, row.y + 30, pw, 3};
         DrawRectangleRounded(pbg, 0.6f, 4, (Color){255, 255, 255, 14});
         if (frac > 0.0f)
             DrawRectangleRounded((Rectangle){pbg.x, pbg.y, pw * frac, 3},
@@ -1043,7 +1044,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
              s->open_filtered_count, s->unfiltered_count, s->total_scanned,
              s->total_target_ports, s->scan_time_sec, g_ps_view.actual_pps,
              g_ps_view.decoys_sent);
-    DrawTextC(line, x + 10, y + 26, 7, COLOR_TEXT_SEC);
+    ps_text_clip(x + 10, y + 26, 7, COLOR_TEXT_SEC, w - 20, line);
 
     DrawRectangle(x + 6, y + 40, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
 
@@ -1061,7 +1062,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     DrawRectangle(x + 6, hy + 12, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
     int top = hy + 16;
-    int card_h = 47;
+    int card_h = 56;
     int rows_h = h - (top - y) - card_h - 8;
     if (rows_h < PS_UI_ROW_H) rows_h = PS_UI_ROW_H;
 
@@ -1180,8 +1181,8 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
     /* --- Seçili port kartı: tam sürüm, TLS bilgisi, banner, CVE --- */
     PortResult *selp = &g_ps_view.ports[g_ps_sel_port];
-    Rectangle card = {(float)(x + 8), (float)(y + h - card_h + 3),
-                      (float)(w - 16), (float)(card_h - 9)};
+    Rectangle card = {(float)(x + 8), (float)(y + h - card_h),
+                      (float)(w - 16), (float)(card_h - 6)};
     DrawRectangleRounded(card, 0.08f, 6, (Color){255, 255, 255, 5});
     DrawRectangleRoundedLinesEx(card, 0.08f, 6, 1.0f,
                                 ui_alpha(COLOR_ACCENT, 90));
@@ -1190,17 +1191,21 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     snprintf(l1, sizeof(l1), "%d/%s  ·  %.20s  ·  %.20s", selp->port,
              prot ? "proto" : "tcp", selp->service,
              portscan_status_name(selp->status));
-    ps_text_clip((int)card.x + 8, (int)card.y + 5, 8, COLOR_TEXT,
+    ps_text_clip((int)card.x + 8, (int)card.y + 6, 8, COLOR_TEXT,
                  (int)card.width - 16, l1);
 
     int cbx = (int)card.x + 8 + ui_text_w(l1, 8) + 10;
-    if (selp->is_ssl)        ps_badge(&cbx, (int)card.y + 3, "TLS", COLOR_CYAN);
-    if (selp->is_auth_required) ps_badge(&cbx, (int)card.y + 3, "AUTH", COLOR_AMBER);
+    int cb_lim = (int)(card.x + card.width) - 8;
+    if (selp->is_ssl && cbx + ui_text_w("TLS", 7) + 10 <= cb_lim)
+        ps_badge(&cbx, (int)card.y + 4, "TLS", COLOR_CYAN);
+    if (selp->is_auth_required && cbx + ui_text_w("AUTH", 7) + 10 <= cb_lim)
+        ps_badge(&cbx, (int)card.y + 4, "AUTH", COLOR_AMBER);
     if (selp->version_confidence > 0) {
         char vb[32];
         snprintf(vb, sizeof(vb), "güven %%%d", selp->version_confidence);
-        ps_badge(&cbx, (int)card.y + 3, vb,
-                 selp->version_confidence >= 90 ? COLOR_GREEN : COLOR_AMBER);
+        if (cbx + ui_text_w(vb, 7) + 10 <= cb_lim)
+            ps_badge(&cbx, (int)card.y + 4, vb,
+                     selp->version_confidence >= 90 ? COLOR_GREEN : COLOR_AMBER);
     }
 
     char l2[256];
@@ -1212,7 +1217,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     } else {
         snprintf(l2, sizeof(l2), "sürüm bilgisi alınamadı");
     }
-    ps_text_clip((int)card.x + 8, (int)card.y + 19, 7,
+    ps_text_clip((int)card.x + 8, (int)card.y + 21, 7,
                  (selp->product[0] || selp->version[0]) ? COLOR_TEXT_SEC
                                                         : COLOR_TEXT_DIM,
                  (int)card.width - 16, l2);
@@ -1221,13 +1226,13 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     if (selp->vuln_count > 0) {
         snprintf(l3, sizeof(l3), "%s (%s)  %.150s", selp->vulns[0].cve_id,
                  selp->vulns[0].severity, selp->vulns[0].description);
-        ps_text_clip((int)card.x + 8, (int)card.y + 32, 7,
+        ps_text_clip((int)card.x + 8, (int)card.y + 35, 7,
                      cve_severity_color(selp->vulns[0].severity),
                      (int)card.width - 16, l3);
     } else {
         const char *bn = selp->banner[0] ? selp->banner : "-";
         snprintf(l3, sizeof(l3), "%.160s", bn);
-        ps_text_clip((int)card.x + 8, (int)card.y + 32, 7, COLOR_TEXT_DIM,
+        ps_text_clip((int)card.x + 8, (int)card.y + 35, 7, COLOR_TEXT_DIM,
                      (int)card.width - 16, l3);
     }
 }

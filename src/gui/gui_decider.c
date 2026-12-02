@@ -1182,8 +1182,8 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
            total_rules);
   DrawTextC(b, x + 14, y + 40, 9, nsel > 0 ? COLOR_CYAN : COLOR_TEXT_DIM);
 
-  DrawTextC("Indirme = gateway -> istemci (LAN cikisi). Yukleme = istemci -> gateway (ifb0). 0 = o yon sinirsiz.",
-            x + 14, y + 56, 8, ui_alpha(COLOR_TEXT_DIM, 200));
+  dui_draw_clipped("Indirme = gateway -> istemci (LAN cikisi). Yukleme = istemci -> gateway (ifb0). 0 = o yon sinirsiz.",
+                   x + 14, y + 56, w - 28, 8, ui_alpha(COLOR_TEXT_DIM, 200));
 
   if (g_dec_status[0])
     dui_draw_clipped(g_dec_status, x + 14, y + 71, w - 28, 9,
@@ -1262,7 +1262,7 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
     DeciderRateLimitRule rl;
     int has = dui_rl_find(ip, &rl);
     if (has && rl.error != 0) {
-      dui_rl_badge(x + w - 14, yy + 15, dui_rl_err_short(rl.error), COLOR_RED);
+      dui_rl_badge(x + w - 18, yy + 15, dui_rl_err_short(rl.error), COLOR_RED);
     } else if (has && (rl.down_kbps > 0 || rl.up_kbps > 0)) {
       if (rl.down_kbps > 0 && rl.up_kbps > 0) {
         dui_rl_fmt(r1, sizeof(r1), rl.down_kbps);
@@ -1276,10 +1276,10 @@ static void dui_draw_ratelimit(int x, int y, int w, int h) {
         snprintf(b, sizeof(b), "YUK %s", r2);
       }
       /* yesil = cekirdekte kurulu, amber = kayit var ama uygulanamadi */
-      dui_rl_badge(x + w - 14, yy + 15, b,
+      dui_rl_badge(x + w - 18, yy + 15, b,
                    rl.applied ? COLOR_GREEN : COLOR_AMBER);
     } else {
-      DrawTextC("Sinirsiz", x + w - 14 - ui_text_w("Sinirsiz", 8), yy + 11,
+      DrawTextC("Sinirsiz", x + w - 18 - ui_text_w("Sinirsiz", 8), yy + 11,
                 8, ui_alpha(COLOR_TEXT_DIM, 190));
     }
     yy += 32;

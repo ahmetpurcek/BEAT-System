@@ -78,6 +78,24 @@ static int nm_filter_match(const PacketRecord *p, const char *own_mac,
   return 0;
 }
 
+/* Metni piksel genisligine gore UTF-8 guvenli kirpar */
+static void nm_clip_text(const char *in, char *out, size_t outsz, int maxw,
+                         int size) {
+  if (!out || outsz == 0) return;
+  snprintf(out, outsz, "%s", in ? in : "");
+  if (maxw <= 0) {
+    out[0] = '\0';
+    return;
+  }
+  while (out[0] && ui_text_w(out, size) > maxw) {
+    size_t n = strlen(out);
+    if (n <= 1) break;
+    out[--n] = '\0';
+    while (n > 0 && (((unsigned char)out[n - 1]) & 0xC0) == 0x80)
+      out[--n] = '\0';
+  }
+}
+
 /* ========== Paket Izleme ========== */
 void draw_panel_packets(int W, int H) {
   int py = 86;
@@ -85,7 +103,7 @@ void draw_panel_packets(int W, int H) {
   char buf[256];
 
   {
-    int ctrl_w = 260;
+    int ctrl_w = 300;
     int result_w = W - 24 - ctrl_w - 8;
 
     /* --- Sol panel: Kontroller --- */
@@ -113,10 +131,10 @@ void draw_panel_packets(int W, int H) {
                 : (Color){120, 114, 108, 255};
       draw_led(30, cy + 6, 4, mc, mode != 0);
       DrawTextC("Mod:", 40, cy + 1, 9, COLOR_TEXT_DIM);
-      DrawTextC(mstr, 40 + MeasureText("Mod:", 9) + 8, cy + 1, 9, mc);
+      DrawTextC(mstr, 40 + ui_text_w("Mod:", 9) + 8, cy + 1, 9, mc);
       char ownm[MAX_MAC_LEN];
       if (full_monitor_own_mac(ownm, sizeof(ownm)) == 0) {
-        DrawTextC(ownm, ctrl_w - MeasureText(ownm, 7) - 24, cy + 3, 7,
+        DrawTextC(ownm, 12 + ctrl_w - ui_text_w(ownm, 7) - 12, cy + 3, 7,
                   COLOR_TEXT_DIM);
       }
       cy += 18;
@@ -125,17 +143,24 @@ void draw_panel_packets(int W, int H) {
     /* --- Hedef IP secimi (scrollable liste) --- */
     DrawTextC("Hedef:", 24, cy, 10, COLOR_TEXT_SEC);
     if (g_nm_target[0]) {
-      int chip_w = 6 + MeasureText(g_nm_target, 10) + 12;
-      DrawRectangleRounded((Rectangle){64, cy - 2, chip_w, 15}, 0.4f, 4,
-                           COLOR_SELECTED);
-      DrawRectangleRoundedLinesEx((Rectangle){64, cy - 2, chip_w, 15}, 0.4f,
-                                  4, 1.0f, ui_alpha(COLOR_ACCENT, 80));
-      DrawTextC(g_nm_target, 70, cy, 10, COLOR_ACCENT);
+      int chip_x = 24 + ui_text_w("Hedef:", 10) + 8;
+      int chip_w = ui_text_w(g_nm_target, 10) + 16;
+      int max_cw = (12 + ctrl_w - 12) - chip_x;
+      if (chip_w > max_cw) chip_w = max_cw;
+      DrawRectangleRounded((Rectangle){(float)chip_x, (float)(cy - 3),
+                                       (float)chip_w, 16},
+                           0.4f, 4, COLOR_SELECTED);
+      DrawRectangleRoundedLinesEx((Rectangle){(float)chip_x, (float)(cy - 3),
+                                              (float)chip_w, 16},
+                                  0.4f, 4, 1.0f, ui_alpha(COLOR_ACCENT, 80));
+      DrawTextC(g_nm_target, chip_x + 8, cy, 10, COLOR_ACCENT);
     }
-    cy += 17;
+    cy += 18;
 
     int ip_list_h = 100;
-    Rectangle ip_area = {20, cy, ctrl_w - 28, ip_list_h};
+    int ip_list_w = 236;
+    if (ip_list_w > ctrl_w - 28) ip_list_w = ctrl_w - 28;
+    Rectangle ip_area = {20, cy, ip_list_w, ip_list_h};
     DrawRectangleRounded(ip_area, 0.04f, 4, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx(ip_area, 0.04f, 4, 1.0f,
                                 ui_alpha(COLOR_BORDER, 90));
@@ -159,7 +184,7 @@ void draw_panel_packets(int W, int H) {
       int iy = cy + i * item_h - (int)g_scroll_nm_devices;
       if (iy + item_h < cy || iy > cy + ip_list_h)
         continue;
-      Rectangle db = {22, iy + 1, ctrl_w - 44, item_h - 2};
+      Rectangle db = {22, iy + 1, ip_list_w - 16, item_h - 2};
       int sel = (strcmp(g_nm_target, g_mon_ips[i]) == 0);
       int hov = CheckCollisionPointRec(GetMousePosition(), db);
       if (sel)
@@ -197,11 +222,14 @@ void draw_panel_packets(int W, int H) {
       draw_led(30, cy + 8, 4, COLOR_GREEN, 1);
       DrawTextC("Trafik İzleniyor", 38, cy + 3, 10, COLOR_GREEN);
       DrawTextC(g_capture_all ? "Tüm Ağ" : g_nm_target,
-                38 + MeasureText("Trafik İzleniyor", 10) + 10, cy + 3, 10,
+                38 + ui_text_w("Trafik İzleniyor", 10) + 10, cy + 3, 10,
                 COLOR_TEXT_SEC);
       cy += 18;
-      if (GuiButton((Rectangle){24, cy, ctrl_w - 40, 26},
-                    g_nm_flow_paused ? "Devam Et" : "Durdur")) {
+      const char *flbl = g_nm_flow_paused ? "Devam Et" : "Durdur";
+      int fbw = ui_text_w(flbl, 12) + 48;
+      if (fbw < 130) fbw = 130;
+      if (fbw > 180) fbw = 180;
+      if (GuiButton((Rectangle){24, cy, fbw, 26}, flbl)) {
         g_nm_flow_paused = !g_nm_flow_paused;
         g_nm_flow_dirty = 1;
       }
@@ -211,9 +239,11 @@ void draw_panel_packets(int W, int H) {
       cy += 20;
     } else {
       /* Izleme pasif: once izleme listesine cihaz eklenmeli */
-      DrawTextC("İzleme pasif - izleme listesine cihaz ekleyin, sonra AĞI İZLE.",
-                24, cy + 4, 9, COLOR_TEXT_DIM);
-      cy += 20;
+      DrawTextC("İzleme pasif — önce izleme listesine",
+                24, cy + 2, 9, COLOR_TEXT_DIM);
+      DrawTextC("cihaz ekleyin, sonra AĞI İZLE.",
+                24, cy + 14, 9, COLOR_TEXT_DIM);
+      cy += 28;
     }
 
     /* --- MITM / ARP spoof saglik paneli (root, forward, zehirleme durumu) --- */
@@ -296,20 +326,27 @@ void draw_panel_packets(int W, int H) {
 
       if (full_monitor_pcap_record_is_active()) {
         draw_led(32, cy + 9, 4, COLOR_RED, 1);
-        if (GuiButton((Rectangle){44, cy, 96, 22}, "Kaydı Durdur")) {
+        int kbw = ui_text_w("Kaydı Durdur", 12) + 28;
+        if (kbw < 110) kbw = 110;
+        if (kbw > 160) kbw = 160;
+        if (GuiButton((Rectangle){44, cy, kbw, 22}, "Kaydı Durdur")) {
           full_monitor_pcap_record_stop();
           g_pcap_rec_fail = 0;
         }
         unsigned long long rb = full_monitor_pcap_record_bytes();
         snprintf(buf, sizeof(buf), "%.1f KB", rb / 1024.0);
-        DrawTextC(buf, 44 + 102, cy + 6, 9, COLOR_GREEN);
-        char pp[200];
+        DrawTextC(buf, 44 + kbw + 8, cy + 6, 9, COLOR_GREEN);
+        char pp[200], pfit[200];
         full_monitor_pcap_record_path(pp, sizeof(pp));
-        DrawTextC(pp[0] ? pp : "/tmp/beat_system.pcap", 24, cy + 24, 7,
-                  COLOR_TEXT_DIM);
+        nm_clip_text(pp[0] ? pp : "/tmp/beat_system.pcap", pfit, sizeof(pfit),
+                     ctrl_w - 28, 7);
+        DrawTextC(pfit, 24, cy + 24, 7, COLOR_TEXT_DIM);
         cy += 36;
       } else {
-        if (GuiButton((Rectangle){24, cy, ctrl_w - 40, 22}, "PCAP Kaydet")) {
+        int pbw = ui_text_w("PCAP Kaydet", 12) + 48;
+        if (pbw < 130) pbw = 130;
+        if (pbw > 180) pbw = 180;
+        if (GuiButton((Rectangle){24, cy, pbw, 22}, "PCAP Kaydet")) {
           if (full_monitor_pcap_record_start("/tmp/beat_system.pcap") != 0)
             g_pcap_rec_fail = 1;
           else
@@ -404,8 +441,8 @@ void draw_panel_packets(int W, int H) {
       draw_dot_label(24, cy, COLOR_GREEN, "Toplam: ", 10, COLOR_TEXT_DIM);
       snprintf(buf, sizeof(buf), "%d paket", nm_dpc);
       if (g_pkt_filter[0]) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), " (filtre)");
-      int d = MeasureText("Toplam: ", 10);
-      DrawTextC(buf, 24 + d + 10, cy, 10, COLOR_GREEN);
+      int d = ui_text_w("Toplam: ", 10);
+      DrawTextC(buf, 24 + d + 14, cy, 10, COLOR_GREEN);
       if (g_nm_flow_paused) {
         DrawTextC("AKIŞ DURAKLATILDI - izleme arka planda sürüyor", 24,
                   cy + 12, 8, COLOR_AMBER);
@@ -452,13 +489,14 @@ void draw_panel_packets(int W, int H) {
         DrawCircle(sx, ly + 22, 3.5f, sc);
       }
       if (nt > 0 && atoks[0]) {
-        char ipx[128];
+        char ipx[128], afit[256];
         size_t plen = strcspn(atoks[0], "|");
         if (plen >= sizeof(ipx)) plen = sizeof(ipx) - 1;
         memcpy(ipx, atoks[0], plen);
         ipx[plen] = '\0';
         snprintf(buf, sizeof(buf), "son: %s (aktif %d)", ipx, nslots);
-        DrawTextC(buf, 24, ly + 30, 7, COLOR_TEXT_DIM);
+        nm_clip_text(buf, afit, sizeof(afit), ctrl_w - 28, 7);
+        DrawTextC(afit, 24, ly + 30, 7, COLOR_TEXT_DIM);
       }
 
       /* PROTO legend */
@@ -470,8 +508,8 @@ void draw_panel_packets(int W, int H) {
       for (int p = 0; p < 5; p++) {
         DrawCircle(px2 + 3, ly + 63, 2.5f, pc[p]);
         DrawTextC(pl[p], px2 + 9, ly + 57, 8, COLOR_TEXT_SEC);
-        px2 += MeasureText(pl[p], 8) + 20;
-        if (px2 > ctrl_w - 30)
+        px2 += ui_text_w(pl[p], 8) + 20;
+        if (px2 > 12 + ctrl_w - 24)
           break;
       }
     }
@@ -570,12 +608,12 @@ void draw_panel_packets(int W, int H) {
       tbl_y += 32; /* filtre cubugunun altindan tablo baslar */
       DrawRectangle(rx + 4, tbl_y, result_w - 8, 16, COLOR_SURFACE2);
       DrawTextC("No", rx + 8, tbl_y + 3, 9, COLOR_TEXT_DIM);
-      DrawTextC("Zaman", rx + 36, tbl_y + 3, 9, COLOR_TEXT_DIM);
-      DrawTextC("Kaynak", rx + 88, tbl_y + 3, 9, COLOR_TEXT_DIM);
-      DrawTextC("Hedef", rx + 192, tbl_y + 3, 9, COLOR_TEXT_DIM);
-      DrawTextC("Proto", rx + 296, tbl_y + 3, 9, COLOR_TEXT_DIM);
-      DrawTextC("Len", rx + 352, tbl_y + 3, 9, COLOR_TEXT_DIM);
-      DrawTextC("Bilgi", rx + 392, tbl_y + 3, 9, COLOR_TEXT_DIM);
+      DrawTextC("Zaman", rx + 56, tbl_y + 3, 9, COLOR_TEXT_DIM);
+      DrawTextC("Kaynak", rx + 108, tbl_y + 3, 9, COLOR_TEXT_DIM);
+      DrawTextC("Hedef", rx + 212, tbl_y + 3, 9, COLOR_TEXT_DIM);
+      DrawTextC("Proto", rx + 316, tbl_y + 3, 9, COLOR_TEXT_DIM);
+      DrawTextC("Len", rx + 372, tbl_y + 3, 9, COLOR_TEXT_DIM);
+      DrawTextC("Bilgi", rx + 414, tbl_y + 3, 9, COLOR_TEXT_DIM);
       tbl_y += 18;
 
       if (nm_dpc == 0) {
@@ -588,7 +626,7 @@ void draw_panel_packets(int W, int H) {
           msg = "Filtreye uyan paket yok.";
         else
           msg = "Henüz paket yakalanmadı.";
-        int mw = MeasureText(msg, 12);
+        int mw = ui_text_w(msg, 12);
         DrawTextC(msg, rx + result_w / 2 - mw / 2, py + panel_h / 2, 12,
                   COLOR_TEXT_SEC);
       } else {
@@ -656,32 +694,30 @@ void draw_panel_packets(int W, int H) {
             else
               sbuf[0] = '\0';
           }
-          DrawTextC(sbuf, rx + 36, iy + 3, 9, COLOR_TEXT_SEC);
+          DrawTextC(sbuf, rx + 56, iy + 3, 9, COLOR_TEXT_SEC);
 
-          DrawTextC(p->src_ip[0] ? p->src_ip : p->src_mac, rx + 88, iy + 3, 9,
+          DrawTextC(p->src_ip[0] ? p->src_ip : p->src_mac, rx + 108, iy + 3, 9,
                     COLOR_TEXT);
-          DrawTextC(p->dst_ip[0] ? p->dst_ip : p->dst_mac, rx + 192, iy + 3, 9,
+          DrawTextC(p->dst_ip[0] ? p->dst_ip : p->dst_mac, rx + 212, iy + 3, 9,
                     COLOR_TEXT);
 
-          DrawTextC(p->protocol, rx + 296, iy + 3, 9, pc);
+          DrawTextC(p->protocol, rx + 316, iy + 3, 9, pc);
 
           snprintf(sbuf, sizeof(sbuf), "%d", p->length);
-          DrawTextC(sbuf, rx + 352, iy + 3, 9, COLOR_TEXT_SEC);
+          DrawTextC(sbuf, rx + 372, iy + 3, 9, COLOR_TEXT_SEC);
 
-          char infoshort[128];
+          char infoshort[128], infofit[128];
           strncpy(infoshort, p->info, 127);
           infoshort[127] = '\0';
           for (int c = 0; c < 127 && infoshort[c]; c++)
             if (infoshort[c] == '\n' || infoshort[c] == '\r')
               infoshort[c] = ' ';
           /* Bilgi sutununu scroll cubuguna tasmayacak sekilde kisalt */
-          int max_info_px = (int)((rx + result_w - 30) - (rx + 392));
+          int max_info_px = (int)((rx + result_w - 30) - (rx + 414));
           if (max_info_px < 20)
             max_info_px = 20;
-          while (MeasureText(infoshort, 9) > max_info_px &&
-                 strlen(infoshort) > 1)
-            infoshort[strlen(infoshort) - 1] = '\0';
-          DrawTextC(infoshort, rx + 392, iy + 3, 9, COLOR_TEXT_DIM);
+          nm_clip_text(infoshort, infofit, sizeof(infofit), max_info_px, 9);
+          DrawTextC(infofit, rx + 414, iy + 3, 9, COLOR_TEXT_DIM);
 
           if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             g_selected_packet_num = p->packet_number;
@@ -742,7 +778,7 @@ void draw_panel_packets(int W, int H) {
         /* Paket bilgi cipi */
         snprintf(buf, sizeof(buf), "Paket #%d  |  %s  |  %d bayt",
                  sel_p->packet_number, sel_p->protocol, sel_p->length);
-        int cw2 = MeasureText(buf, 9) + 16;
+        int cw2 = ui_text_w(buf, 9) + 16;
         DrawRectangleRounded((Rectangle){rx + 12, hdr_y + 6, cw2, 16}, 0.5f, 4,
                              ui_alpha(COLOR_ACCENT, 22));
         DrawRectangleRoundedLinesEx(
@@ -778,15 +814,14 @@ void draw_panel_packets(int W, int H) {
           DrawTextC(g_selected_layer == i ? "-" : "+", lr.x + 8, lr.y + 4, 11,
                     lc);
 
-          char lhead[512];
+          char lhead[512], lhfit[512];
           snprintf(lhead, sizeof(lhead), "%s: %s", l->name, l->summary);
           /* Uzun ozetler scroll cubugunun altina girmesin */
           int max_lh = (int)((rx + result_w - 34) - (lr.x + 26));
           if (max_lh < 20)
             max_lh = 20;
-          while (MeasureText(lhead, 11) > max_lh && strlen(lhead) > 2)
-            lhead[strlen(lhead) - 1] = '\0';
-          DrawTextC(lhead, lr.x + 26, lr.y + 6, 11, lc);
+          nm_clip_text(lhead, lhfit, sizeof(lhfit), max_lh, 11);
+          DrawTextC(lhfit, lr.x + 26, lr.y + 6, 11, lc);
 
           if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             if (g_selected_layer == i)

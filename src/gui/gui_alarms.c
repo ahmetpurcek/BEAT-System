@@ -75,16 +75,21 @@ void draw_panel_security(int W, int H) {
   snprintf(buf, sizeof(buf), "TEHDİT ALARMLARI (%d)", g_ids_alert_view_count);
   draw_panel_title(24, py + 10, buf, 12, COLOR_RED);
 
-  /* Legend (basligin saginda) */
+  /* Onem derecesi filtresi siniri (legend'in ustune binmemesi icin) */
+  int f_w = 56, f_gap = 4;
+  int f_x = W - 110 - 12 - (5 * f_w + 4 * f_gap);
+
+  /* Legend (basligin saginda; dar pencerede filtre butonlarina carpmaz) */
   {
     const char *sevs[] = {"KRİTİK", "YÜKSEK", "ORTA", "DÜŞÜK"};
     Color scs[] = {COLOR_RED, COLOR_ORANGE, COLOR_YELLOW,
                    COLOR_GREEN};
     char hbuf[80];
     snprintf(hbuf, sizeof(hbuf), "TEHDİT ALARMLARI (%d)", g_ids_alert_view_count);
-    int lxx = 24 + MeasureText(hbuf, 12) + 24;
+    int lxx = 24 + ui_text_w(hbuf, 12) + 24;
     for (int li = 0; li < 4; li++) {
-      int lw = MeasureText(sevs[li], 7) + 12;
+      int lw = ui_text_w(sevs[li], 7) + 12;
+      if (lxx + lw > f_x - 10) break;
       DrawCircle(lxx + 4, py + 16, 3, scs[li]);
       DrawTextC(sevs[li], lxx + 12, py + 11, 7, scs[li]);
       lxx += lw + 8;
@@ -97,8 +102,8 @@ void draw_panel_security(int W, int H) {
     int fvals[] = {-1, 0, 1, 2, 3};
     Color fcolors[] = {COLOR_ACCENT, COLOR_RED, COLOR_ORANGE,
                        COLOR_YELLOW, COLOR_GREEN};
-    int fw = 56, fgap = 4;
-    int fx = W - 110 - 12 - (5 * fw + 4 * fgap);
+    int fw = f_w, fgap = f_gap;
+    int fx = f_x;
     for (int fi = 0; fi < 5; fi++) {
       Rectangle fr = {fx + fi * (fw + fgap), py + 6, fw, 20};
       int sel = (g_ids_sev_filter == fvals[fi]);
@@ -111,7 +116,7 @@ void draw_panel_security(int W, int H) {
       DrawRectangleRoundedLinesEx(fr, 0.35f, 6, 1.0f,
                                   sel ? ui_alpha(fc, 200)
                                       : ui_alpha(fc, 70));
-      int tw = MeasureText(flabels[fi], 8);
+      int tw = ui_text_w(flabels[fi], 8);
       DrawTextC(flabels[fi], (int)(fr.x + (fw - tw) / 2), py + 12, 8,
                 sel ? fc : ui_mix(fc, COLOR_TEXT, 0.35f));
       if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hov) {
@@ -181,7 +186,7 @@ void draw_panel_security(int W, int H) {
                          3, sc);
 
     /* Severity badge */
-    int slw = MeasureText(sev_tr(al->severity), 8) + 12;
+    int slw = ui_text_w(sev_tr(al->severity), 8) + 12;
     DrawRectangleRounded((Rectangle){ir.x + 10, ir.y + 6, slw, 14}, 0.5f, 4,
                          ui_alpha(sc, 40));
     DrawRectangleRoundedLinesEx(
@@ -191,7 +196,7 @@ void draw_panel_security(int W, int H) {
 
     /* Skor badge */
     snprintf(buf, sizeof(buf), "%.0f%% risk skoru", al->score * 100);
-    int skw = MeasureText(buf, 8) + 10;
+    int skw = ui_text_w(buf, 8) + 10;
     DrawRectangleRounded(
         (Rectangle){ir.x + 12 + slw + 6, ir.y + 6, skw, 14}, 0.5f, 4,
         ui_alpha(sc, 18));
@@ -212,18 +217,27 @@ void draw_panel_security(int W, int H) {
     uint16_t a_port = al->port_owner_attacker ? al->dst_port : al->src_port;
     snprintf(buf, sizeof(buf), "%s:%d", a_ip, a_port);
     DrawTextC(buf, ir.x + 14, ly, 9, COLOR_TEXT);
-    int ax = ir.x + 14 + MeasureText(buf, 9) + 8;
+    int ax = ir.x + 14 + ui_text_w(buf, 9) + 8;
     DrawTextC("->", ax, ly, 9, COLOR_TEXT_DIM);
-    int hx = ax + MeasureText("->", 9) + 8;
+    int hx = ax + ui_text_w("->", 9) + 8;
     const char *v_ip = al->port_owner_attacker ? al->src_ip : al->dst_ip;
     uint16_t v_port = al->port_owner_attacker ? al->src_port : al->dst_port;
     snprintf(buf, sizeof(buf), "%s:%d", v_ip, v_port);
     DrawTextC(buf, hx, ly, 9, COLOR_TEXT_DIM);
 
-    /* Aciklama (kisaltilmis) */
-    char dshort[100];
-    strncpy(dshort, al->description, 99);
-    dshort[99] = '\0';
+    /* Aciklama (silme butonuna carpmayacak sekilde kisaltilmis) */
+    char dshort[160];
+    snprintf(dshort, sizeof(dshort), "%s", al->description);
+    int dmax = (int)ir.width - 44;
+    if (dmax > 20) {
+      while (dshort[0] && ui_text_w(dshort, 8) > dmax) {
+        size_t n = strlen(dshort);
+        if (n <= 1) break;
+        dshort[--n] = '\0';
+        while (n > 0 && (((unsigned char)dshort[n - 1]) & 0xC0) == 0x80)
+          dshort[--n] = '\0';
+      }
+    }
     DrawTextC(dshort, ir.x + 14, ir.y + 57, 8, COLOR_TEXT_DIM);
 
     /* Satir bazli silme (X) butonu */

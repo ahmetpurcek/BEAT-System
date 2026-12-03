@@ -84,20 +84,21 @@ Without that position, the reactive DNS/RST/ICMP engines cannot see the victim's
 | **Device discovery** | Raw ARP sweep combined with `/proc/net/arp` and `ip neigh`; hostname/vendor lookup; device classification (router, computer, phone, IoT); automatic background scan every 15 s |
 | **Watchlist** | `İZLEME LİSTESİ` panel; `TÜMÜNÜ EKLE`, per-device add/remove; drives IDS scope and mirrors into ARBITER |
 | **Live capture** | `libpcap` capture with a limited `procfs` fallback when permissions are missing; L2–L7 dissection; DNS qname, TLS SNI, HTTP `Host` and QUIC SNI written to `app_domain` |
-| **Packet viewer** | Live packet list, Wireshark-style display filter, PDU layer tree, frame hex dump, own-ARP hiding, `.pcap` recording to `/tmp/ashwire.pcap` |
-| **Display filter** | Subset of Wireshark syntax, e.g. `ip.addr == 192.168.1.10 && tcp.port == 443`, `dns`, `info contains GET` |
-| **IDS** | 20 payload signatures plus stateful behavioural detectors: ARP spoof/MITM, fast and slow port scans, SSH brute force, floods, DNS tunnel/DGA, malware/exploit indicators. Alerts carry severity, score, confidence and evidence bits; duplicate alerts are suppressed |
+| **Packet viewer** | Wireshark-style 3-pane layout: live packet table (with quick protocol chips, `SAAT` / `GÖRELİ` / `DELTA` timestamps, `AKIŞI TAKİP ET`, pause/resume, keyboard `↑`/`↓`/`Esc`), expandable PDU layer tree, fixed-grid Hex/ASCII dump with live layer byte-range highlighting, `FullStats` breakdown, own-ARP hiding, and editable/timestamped `.pcap` recording (`/tmp/ashwire.pcap` or `/tmp/ashwire_YYYYMMDD_HHMMSS.pcap`) |
+| **Display filter** | Wireshark-style syntax: `ip.addr/src/dst`, `tcp/udp.port`, protocol names, unary `!` / `not`, numeric `frame.len >/>=/</<=`, `domain`/`sni`/`tls.sni`/`http.host`/`dns.qry`, `tcp.flags.*` (`syn`, `ack`, `fin`, `rst`, `psh`, `urg`, `ece`, `cwr`), `info contains`, `&&`/`||` and parentheses |
+| **IDS** | 20 payload signatures plus stateful behavioural detectors: ARP spoof/MITM, fast and slow port scans, SSH brute force, floods, DNS tunnel/DGA, malware/exploit indicators. Alerts carry severity, score, confidence and `IDS_EV_*` evidence bits; duplicate alerts and false positives (`Bastırılan FP`) are tracked and suppressed; includes interactive `TEHDİT HARİTASI` (`HOSTLAR` / `OLAYLAR`) and 1-click SOC triage |
 | **ARP black-hole** | Two-way forged ARP replies cut a device's path to the gateway (`KES`); correct replies restore it (`AÇ`). This is not a MITM and does not forward traffic |
-| **ARBITER** | Per `(device IP, domain)` rules with exact, subdomain, `*.domain`, glob and `*` forms; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `ASHWIRE_SB` chain in `FORWARD`, `INPUT` and `OUTPUT` |
-| **Site observations** | `HISTORY` ledger shows which device contacted which domain, hit count, last-seen time and whether an active rule matches |
+| **ARBITER** | Shared `HEDEF IP` selector feeding `BLOCKLIST` (`SİTELER` / `IP'LER` views; exact, subdomain, `*.domain`, glob and `*` rules; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `ASHWIRE_SB` chain in `FORWARD`, `INPUT` and `OUTPUT`), `RATE LIMITER` (per-IP `tc`/HTB bandwidth shaping with explicit `İND/YÜK` presets up to `200/100 Mbit`), and `HISTORY` |
+| **Site observations** | `HISTORY` ledger shows which device contacted which domain, hit count, last-seen time, method filter chips (`DNS`, `TLS`, `HTTP`, `QUIC`), expandable event details, and active rule status |
 | **QUIC SNI** | OpenSSL-based SNI extraction from QUIC Initial packets (UDP/443), used by the dissector and by site rules |
-| **Port scanner** | Target from the discovered device list; `Top Portlar`, `1 - 1024`, `1 - 10000` and `Tam (65535)` ranges; TCP connect scans from the GUI; results show open/filtered, service, product/version, vulnerability count (expandable), TLS badge and RTT |
+| **Port scanner** | Multi-target selection (discovered devices + extra IP/CIDR/range input); 11 scan modes (`TCP Connect`, `TCP SYN`, `TCP SYN + Frag`, `TCP FIN`, `TCP NULL`, `TCP XMAS`, `TCP ACK`, `TCP Window`, `TCP Maimon`, `UDP`, `IP Protokol (nmap -sO)`); `Top 100`, `1-1024`, `ÖZEL`, `Tümü` port specs; `T0`–`T5` timing templates; advanced rate/jitter/retry/TTL/decoy/MAC-spoof/fragmentation/adaptive-RTT/`-sV` version detection; `PARALEL` or `SIRALI KUYRUK` execution; TLS & confidence badges |
 | **Headless IDS** | GUI-less IDS with stdout output, JSONL export, duration limit and FP-suppression counters (SIEM / FP measurement) |
 | **Firmware analysis** | Offline image analysis: container/filesystem detection, extraction, SHA-256, `crypt(3)` hash checks, secret/unsafe-call/pre-auth scanning, findings with severity, CVSS, CWE and evidence |
-| **Camera discovery** | ARP/UDP knock plus camera-signature TCP ports, RTSP `OPTIONS`/`DESCRIBE`, HTTP signatures, ONVIF WS-Discovery, SSDP/UPnP, mDNS, MAC OUI and TLS certificate probing; evidence bitmask and 0–100 confidence score |
+| **Camera discovery** | ARP/UDP knock plus camera-signature TCP ports, RTSP `OPTIONS`/`DESCRIBE`, HTTP signatures, ONVIF WS-Discovery, SSDP/UPnP, mDNS, MAC OUI and TLS certificate probing; `CAM_EV_*` evidence bitmask and 0–100 confidence score |
 | **Camera fingerprint / vulnerability probes** | Hikvision ISAPI, Dahua RPC2, Xiongmai backdoor and anonymous device-info probes; ONVIF `GetDeviceInformation` / `GetProfiles` / `GetStreamUri` with WS-UsernameToken, Basic and Digest fallback |
-| **Camera access** | RTSP path discovery, anonymous stream attempt, 96-entry default credential set, manual username/password; runs in a single background worker thread |
-| **In-app camera view** | Hidden `ffmpeg` subprocess decoded into a raylib texture; up to 8 streams, automatic reconnect, snapshot to `snapshots/cam_<ip>.png`; no external player or browser |
+| **Camera access** | RTSP path discovery, anonymous stream attempt, 96-entry default credential set, custom wordlist loader, and manual username/password; runs in a single background worker thread |
+| **In-app camera view & recording** | Hidden `ffmpeg` subprocess decoded into a raylib texture; up to 8 streams in `1×1` / `2×2` / `3×3` grid or `ODAK 1×1` focus mode, automatic reconnect, snapshots to `snapshots/cam_<ip>.png`, and segmented MP4 recording (`KAYDET` / `● REC`) to `snapshots/rec_<ip>_%03d.mp4`; no external player or browser |
+| **Global text selection & clipboard** | Browser-style panel-scoped mouse drag selection across all tabs, double-click smart token selection (IPs, MACs, URLs, domains, CVEs), triple-click full-span selection (copies untruncated text even on `"..."` clipped cells), `Ctrl+C` / `Esc`, right-click context menu on active selection (`Seçimi Kopyala`, `Seçimi Temizle`), `I-beam` hover cursor, and enhanced text inputs (`Ctrl+A/C/X/V`, double-click select all, right-click `Kopyala / Yapıştır / Kes / Temizle`) |
 
 ---
 
@@ -129,9 +130,9 @@ Notes:
 
 | Tool | Package | Needed for | Missing behaviour |
 |---|---|---|---|
-| `ffmpeg` | `ffmpeg` | Camera live view, snapshot | Discovery/access still work; `İZLE` reports that ffmpeg is unavailable |
+| `ffmpeg` | `ffmpeg` | Camera live view, snapshot, MP4 recording | Discovery/access still work; `İZLE` / `KAYDET` report that ffmpeg is unavailable |
 | `iptables` | `iptables` | `ASHWIRE_SB` kernel DROP layer | DNS/RST/ICMP injection still works; kernel layer is disabled |
-| `ip` | `iproute2` | Default route and neighbour table | Interface/gateway autodetection may be incomplete |
+| `ip`, `tc` | `iproute2` | Default route, neighbour table, and `ARBITER` HTB rate limiting | Interface/gateway autodetection or `RATE LIMITER` shaping unavailable |
 | `xhost` | `x11-xserver-utils` | Giving root access to the X11 display | Only needed when launching the GUI with `sudo` |
 | `binwalk`, `unsquashfs`, `debugfs` | `binwalk`, `squashfs-tools`, `e2fsprogs` | Firmware extraction layers | That layer is skipped and reported as such |
 
@@ -352,7 +353,7 @@ The full feature set needs root:
 | ARP black-hole | Yes | Raw ARP frame injection |
 | ARBITER | Yes | Raw injection + `iptables` |
 | Camera discovery | No | TCP/RTSP/HTTP/ONVIF/SSDP/mDNS; ARP phase uses a UDP knock and the neighbour table |
-| Port scanner (GUI) | No | TCP connect |
+| Port scanner (GUI) | Raw modes (`TCP SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`): Yes; `TCP Connect`: No | Raw IP/TCP/UDP packet crafting (`CAP_NET_RAW`) |
 | Camera live view | No | `ffmpeg` subprocess |
 
 Run with root and X11 access:
@@ -462,60 +463,55 @@ Each finding prints severity, CVSS, status, title, detail, class, CWE and eviden
 
 ## 7. GUI tour
 
-The application has six top-level tabs.
+The application uses a unified dark console HUD (Ashwire Ember Node vector logo, top-level navigation tabs, live passive/active status indicator, `AĞI İZLE` trigger, and clock) across six top-level tabs, with global mouse text selection (`Ctrl+C`, right-click `Seçimi Kopyala` / `Seçimi Temizle` on active selections, double-click smart token selection, and full clipboard shortcuts in all text inputs).
 
 ### 7.1 DASHBOARD
 
-- `AĞDAKİ CİHAZLAR`: discovered devices, gateway and local host.
-- Per-device actions: `KES` / `AÇ` (ARP black-hole), `İZLE` (capture + MITM), `İzleme Listesine Ekle`.
-- `CİHAZ DETAYI`: IP, MAC, hostname, vendor and `GÜVENLİK BAYRAKLARI`.
-- `İZLEME LİSTESİ`: the IDS/capture scope; `TÜMÜNÜ EKLE`, remove, `BOŞALT`.
-- `ENGELLENEN CİHAZLAR`: devices currently cut off by the ARP engine.
-- `TARAMA KAYITLARI`: discovery log.
+Two-region layout:
+
+- **Left — `AĞDAKİ CİHAZLAR`**: live search filter (`Filtrele: IP, MAC, hostname, üretici...`), discovered devices with `AĞ GEÇİDİ` / `YEREL` badges, and per-device `İZLE` (capture + MITM) and `KES` / `AÇ` (ARP black-hole) buttons.
+- **Right — telemetry, lists & logs**:
+  - Top stat cards: `CİHAZ`, `AĞ GEÇİDİ`, and `BU CİHAZ`.
+  - Side-by-side `İZLEME LİSTESİ` (IDS/capture scope; `TÜMÜNÜ EKLE`, per-item remove, `BOŞALT`) and `ENGELLENEN CİHAZLAR` (active ARP black-hole entries).
+  - Compact `CİHAZ DETAYI` (IP, MAC, hostname, vendor, security flags) when a device is selected.
+  - Scrollable `TARAMA KAYITLARI` discovery log.
 
 ### 7.2 WARDEN
 
-- Counters for rules, packets, flows and total alerts.
-- Severity filters: `TÜMÜ`, `KRİTİK`, `YÜKSEK`, `ORTA`, `DÜŞÜK`; `TEMİZLE`.
-- `TEHDİT ALARMLARI` list with score, rule and flow identifiers.
+Two-region SOC layout:
+
+- **Left**: engine telemetry summary (rules, packets, flows, alerts, `Bastırılan FP`, correlation), live search filter, severity filter chips, `FP gizle` toggle, and an interactive single-screen `TEHDİT HARİTASI` (`HOSTLAR` / `OLAYLAR` mode toggle).
+- **Right**: four clickable severity cards (`KRİTİK`, `YÜKSEK`, `ORTA`, `DÜŞÜK`), `TEHDİT ALARMLARI` table, and bottom `ALARM DETAYI` drawer displaying confidence %, `IDS_EV_*` evidence pills, and 1-click SOC triage actions.
 - When the IDS is idle, the panel shows `IDS pasif — 'Ağı İzle' ile ağ trafiğini analiz edin.`
 
 ### 7.3 SIPHON
 
-- Live packet list, target selection, `AĞI İZLE` / `DURDUR`.
-- ARP spoof state (`ARP SPOOF: AKTIF` / `KAPALI`) and the number of poisoned gateway peers.
-- `Filtre:` display-filter box with validation feedback.
-- PDU layer tree and `Frame Hex Dump`.
-- `Kendi ARP trafiğini gizle`.
-- `PCAP Kaydet` writes to `/tmp/ashwire.pcap`.
+Wireshark-style 3-pane packet analyzer:
+
+- **Controls & stats**: target selection, `AĞI İZLE` / `DURDUR`, ARP spoof state (`ARP SPOOF: AKTIF` / `KAPALI`) and poisoned peer count, live `FullStats` protocol breakdown, `Kendi ARP gizle`, and editable/timestamped `PCAP KAYDET` export (`/tmp/ashwire.pcap` or `/tmp/ashwire_YYYYMMDD_HHMMSS.pcap`).
+- **Filter bar**: display filter supporting `!`/`not`, `frame.len`, `domain`/`sni`/`tls.sni`/`http.host`/`dns.qry`, `tcp.flags.*`, `ip.*`, `tcp/udp.port`, `info contains`, quick protocol chips, `SAAT` / `GÖRELİ` / `DELTA` timestamp modes, and `AKIŞI TAKİP ET` stream isolation.
+- **3-pane view**: top live packet list (with `↑`/`↓`/`Esc` navigation and smooth auto-scroll), bottom-left expandable PDU layer tree, and bottom-right fixed-grid Hex/ASCII dump highlighting the exact `offset..offset+length` bytes of the selected PDU layer.
 
 ### 7.4 SONAR
 
-- Pick a discovered device as the target.
-- Ranges: `Top Portlar`, `1 - 1024`, `1 - 10000`, `Tam (65535)`.
-- `Tarama Başlat`.
-- Result columns: `Port`, `Durum`, `Servis`, `Ürün/Versiyon`, `Vuln`, `SSL`, `RTT`. Clicking a row with a vulnerability count expands the notes.
-
-The GUI launches TCP connect scans. The scanner core contains additional raw scan modes, but they are not exposed by the current interface (see [Limits](#10-limits-and-operational-notes)).
+- **Left configuration panel**: multi-target selection from discovered hosts plus extra IP/CIDR/range input; 11 scan modes (`TCP Connect`, `TCP SYN`, `TCP SYN + Frag`, `TCP FIN`, `TCP NULL`, `TCP XMAS`, `TCP ACK`, `TCP Window`, `TCP Maimon`, `UDP`, `IP Protokol (nmap -sO)`); port presets (`Top 100`, `1-1024`, `ÖZEL`, `Tümü`); timing templates (`T0`–`T5`); expandable advanced tuning (`min-rate`/`max-rate pps`, `jitter %`, `retry`, `TTL min/max`, `decoy`, `MAC spoof`, `Fragment`, `Adaptif RTT timeout`, `Sürüm tespiti (nmap -sV)`); and `PARALEL` / `SIRALI KUYRUK` execution mode.
+- **Right results panels**: per-host progress cards at top; sortable port results table (`PORT`, `SERVİS`, `VERSİYON`, `DURUM`, `YÖNTEM`, `RTT`, `TTL`, `BULGU / BANNER`) and bottom detail strip with `TLS` and `güven %` badges.
 
 ### 7.5 ARBITER
 
-- Three sub-tabs: `BLOCKLIST` (rules), `RATE LIMITER` (per-IP bandwidth shaping via tc/HTB), and `HISTORY` (visited sites).
-- `Mod:` `DNS`, `RST` or `Ikisi`; `Sinkhole:` address field; global `ACIK` toggle.
-- Rules are per device IP and domain, including `*`, `*.example.com` and glob forms.
-- `ENGELI AC` removes a rule and its kernel drops.
-- Observation rows show hit count, last-seen time and a blocked flag.
+Unified top sub-tab bar (`BLOCKLIST`, `RATE LIMITER`, `HISTORY`) backed by a shared left `ARBITER` engine/telemetry + `HEDEF IP` selector panel:
+
+- **`BLOCKLIST`**: switch between `SİTELER` (domain-grouped) and `IP'LER` (host-grouped) views; `DNS`, `RST`, or `İkisi` mode; configurable sinkhole address; global engine toggle; exact, `*`, `*.example.com`, and glob domain rules with mode + hit badges, per-rule `ENGELİ AÇ`, and `TÜMÜNÜ TEMİZLE`.
+- **`RATE LIMITER`**: per-IP `tc`/HTB download/upload shaping with explicit `Ön-ayar (İND/YÜK)` presets (`1/0.5` through `200/100 Mbit`), custom download/upload inputs, active shaper list, and clear-all control.
+- **`HISTORY`**: observed sites per device with hit count, last-seen timestamp, blocked state (`BLOKLA` / `ENGELİ AÇ`), method filter chips (`DNS`, `TLS`, `HTTP`, `QUIC`), expandable event drawer, and `GEÇMİŞİ TEMİZLE`.
 
 ### 7.6 SENTINEL
 
 Three sub-tabs: `CAMERAS`, `LIVE`, and `AUDIT`.
 
-- `CAMERAS`: left list, right detail panel. `KAMERA BUL`, `BOŞALT`.
-- Detail actions: `OTONOM ERİŞ`, `ZAFİYET SONDASI`, `PARMAK İZİ+ONVIF`, `ELLE DENE`, `LİSTEDEN ÇIKAR`.
-- Evidence/confidence is shown per camera (e.g. `güven: 72%`).
-- `LIVE`: camera cards with `İZLE` / `DURDUR` and `ANLIK GÖRÜNTÜ`.
-- `İZLE` requires an existing access result (`found_url`); run autonomous or manual access first. Up to 8 streams can be open. Snapshots are written to `snapshots/cam_<ip>.png`.
-- `AUDIT`: autonomous multi-phase camera security audit engine (aggressiveness, pivot, fuzz, cloud, firmware image, time window, live logs, findings and report).
+- **`CAMERAS`**: left `KAMERA KEŞFİ` list with filters + `KAMERA BUL` / `İPTAL` / `BOŞALT`; right 2-column `SEÇİLİ KAMERA` detail with `CAM_EV_*` evidence pills, confidence %, `OTONOM ERİŞ`, `ZAFİYET SONDASI`, `PARMAK İZİ+ONVIF`, custom wordlist loader, `ELLE DENE`, `CANLI İZLE →` shortcut, and bottom `KEŞİF LOGU`.
+- **`LIVE`**: top control bar with `1×1` / `2×2` / `3×3` grid selector, `FFMPEG` status badge, and `TÜMÜNÜ BAŞLAT` / `TÜMÜNÜ DURDUR`; camera cards with `● CANLI` / `● REC` indicators, `ODAK 1×1` (`DUVARA DÖN`), `İZLE` / `DURDUR`, `ANLIK GÖRÜNTÜ` (`snapshots/cam_<ip>.png`), and segmented MP4 recording (`KAYDET` / `KAYDI DURDUR` → `snapshots/rec_<ip>_%03d.mp4`). Up to 8 concurrent streams.
+- **`AUDIT`**: autonomous 9-phase camera security audit engine (`FAZLAR`, `CANLI LOG`, `BULGULAR`, aggressiveness, pivot, fuzz, cloud, firmware image path, time window, and Markdown report generation).
 
 ---
 
@@ -558,12 +554,13 @@ Results are stored as `CAM_VULN_*` flags and shown as `BULUNAN ZAFİYETLER` in t
 
 All network work runs in one background worker thread; the GUI stays responsive. On success the working stream URL (`found_url`) is stored on the camera entry.
 
-### 8.4 Live view and snapshot
+### 8.4 Live view, snapshot and recording
 
 - Hidden `ffmpeg` subprocess per stream, decoded into a raylib texture on the render thread.
 - Low-latency flags, fixed decode size, fps limit.
-- Up to 8 streams (`VS_MAX_STREAMS=8`), automatic reconnect.
+- Up to 8 streams (`VS_MAX_STREAMS=8`), `1×1` / `2×2` / `3×3` grid selector, `ODAK 1×1` focus mode, and automatic reconnect.
 - `ANLIK GÖRÜNTÜ` tries the live stream first, then the HTTP snapshot endpoint; output `snapshots/cam_<ip>.png`.
+- `KAYDET` / `KAYDI DURDUR` records segmented 60 s MP4 clips to `snapshots/rec_<ip>_%03d.mp4` (`● REC` indicator on the card).
 - Decode mode used by the GUI is software decode (`VS_DECODE_SOFT`).
 
 ---
@@ -577,6 +574,7 @@ ashwire/
 ├── CMakeLists.txt
 ├── README.md
 ├── assets/fonts/Roboto-Regular.ttf
+├── brand/                           # Ashwire vector/PNG logos and window icons
 ├── lib/raygui.h
 ├── include/
 │   ├── gui.h
@@ -595,8 +593,9 @@ ashwire/
     ├── network/{arp_scanner,arp_block,siphon,warden,
     │            filter_engine,raw_inject,quic_sni,arbiter,arbiter_ratelimit}.c
     ├── sonar/{sonar,service_probe}.c
-    └── sentinel/{sentinel_net,sentinel_discovery,sentinel_vuln,
-                  sentinel_access,sentinel_video,sentinel_fw}.c
+    └── sentinel/{sentinel_core,sentinel_net,sentinel_discovery,sentinel_vuln,
+                  sentinel_access,sentinel_video,sentinel_fw,sentinel_proto,
+                  sentinel_fuzz,sentinel_exploit}.c
 ```
 
 Module dependency map (direct, file-level):
@@ -612,27 +611,29 @@ Module dependency map (direct, file-level):
 | `network/raw_inject.c` | Raw Ethernet/IP/UDP/TCP/ICMP frames | platform |
 | `network/arp_block.c` | ARP black-hole | raw_inject, platform |
 | `network/arbiter.c` | Rules, injection, iptables, observations | siphon, raw_inject, platform |
-| `sonar/sonar.c` | Port/service/version probes | platform, utils |
-| `gui/gui_*.c` | Rendering and UI actions | gui_widgets, gui_internal, all engines |
+| `network/arbiter_ratelimit.c` | Per-IP bandwidth shaping (`tc`/HTB) | platform, iproute2 |
+| `sonar/sonar.c` | Raw & connect port/protocol scanning, timing, evasion | platform, utils, service_probe |
+| `gui/gui_widgets.c` | Shared UI components, global mouse text selection, clipboard & context menus | raylib, raygui |
+| `gui/gui_*.c` | Rendering and UI actions for all 6 tabs | gui_widgets, gui_internal, all engines |
+| `sentinel/sentinel_core.c` | Autonomous 9-phase `AUDIT` orchestrator | sentinel_* |
 | `sentinel/sentinel_discovery.c` | Camera discovery and exclusion | sentinel_net, platform |
 | `sentinel/sentinel_vuln.c` | Fingerprint, probes, credential DB | sentinel_net |
 | `sentinel/sentinel_access.c` | RTSP/HTTP access worker | sentinel_net, sentinel_vuln |
-| `sentinel/sentinel_video.c` | ffmpeg → RGB frames → texture | platform, ffmpeg |
+| `sentinel/sentinel_video.c` | ffmpeg → RGB frames → texture & MP4 recording | platform, ffmpeg |
 | `sentinel/sentinel_fw.c` | Firmware unpack/analysis | platform, sentinel_net |
-
-The file-level dependency map was cross-checked against the generated repository graph in `graphify-out/graph.json` (52 files, 1,115 nodes, 3,647 edges; graph built from commit `27f0f08d`).
+| `sentinel/sentinel_{proto,fuzz,exploit}.c` | Protocol logic, fuzzing and exploit audit phases | sentinel_net, platform |
 
 ---
 
 ## 10. Limits and operational notes
 
-- **GUI port scanner is connect-only.** `sonar.c` contains raw scan modes, but the current GUI always calls the TCP connect path. Do not expect SYN/FIN/Xmas/UDP/idle scans from the interface.
+- **Raw SONAR modes need root/`CAP_NET_RAW`.** `TCP SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, and `IP Protokol (nmap -sO)` craft raw packets; without privileges, use `TCP Connect`.
 - **ARBITER needs an in-path position.** Without the ARP spoof/MITM started by `İZLE` or `AĞI İZLE`, only the local host's own traffic can be enforced through `INPUT`/`OUTPUT`.
 - **ARP black-hole is not a MITM.** It does not forward traffic; it only poisons ARP entries. Removal restores connectivity, and ARP entries also age out on their own.
 - **IDS needs a non-empty watchlist.** This applies to both GUI and headless mode. Empty scope means zero processed packets.
-- **Camera view requires ffmpeg and an access result.** The watch grid offers live view and snapshot only; recording code exists in the video module but is not exposed by the current UI. Decode is software-only in the GUI. Camera success depends on vendor, firmware, hardening, credentials and network segmentation.
+- **Camera view & recording require ffmpeg and an access result.** Decode is software-only in the GUI (`VS_DECODE_SOFT`). Camera success depends on vendor, firmware, hardening, credentials and network segmentation.
 - **Firmware analysis is not decryption.** Encrypted/high-entropy images are reported as encrypted; the tool does not break encryption.
-- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, ARP black-hole, ARBITER and iptables are unavailable.
+- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, raw SONAR modes, ARP black-hole, ARBITER and iptables are unavailable.
 - **No automated test suite.** Build and runtime verification are manual (sections 5.3 and 6.4).
 - **Warnings are expected.** The current GCC build emits warnings but is not built with `-Werror`.
 

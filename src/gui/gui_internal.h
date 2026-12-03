@@ -97,6 +97,14 @@ Color proto_color(const char *proto);
 void draw_custom_scrollbar(float x, float y, float w, float view_h, float content_h, float *scroll);
 void draw_panel_title(int x, int y, const char *title, int size, Color color);
 void draw_badge(int x, int y, const char *text, int size, Color color);
+void ui_clip_text(int x, int y, int size, Color col, int maxw, const char *s);
+void ui_section_header(int x, int y, int w, const char *title, Color bar_col,
+                       const char *hint, Color hint_col);
+int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
+                  int font_sz);
+int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
+                   int enabled, int font_sz);
+int ui_pill_badge(int x, int y, const char *text, int size, Color c);
 int subtab_bar(int W, int x, int y, const char *const *labels,
                const Color *colors, int count, int active);
 void gui_camera_init(void);

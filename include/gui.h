@@ -39,6 +39,7 @@
 /* Onem derecesi (kucuk rozetler, ayirt edilebilir):
  * KRITIK=kirmizi, YUKSEK=turuncu, ORTA=koyu sari, DUSUK=yesil. */
 #define COLOR_ORANGE        (Color){ 255, 132,  44, 255 }
+#define COLOR_SOFT_ORANGE   (Color){ 248, 150,  74, 255 }  /* yumusak turuncu (TLS, ikincil vurgu) */
 #define COLOR_YELLOW        (Color){ 252, 216,  58, 255 }
 #define COLOR_CYAN          (Color){  62, 214, 242, 255 }  /* canli cyan (TCP) */
 

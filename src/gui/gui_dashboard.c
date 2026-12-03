@@ -20,10 +20,17 @@ char g_capture_iface[MAX_IFACE_LEN] = {0}; /* izlemenin actigi arayuz (failover 
 static ArpBlockSnapshot g_arp_block;     /* Agdan Kesme (ARP) engel listesi */
 static float g_scroll_blk = 0;           /* engellenen cihazlar listesi scroll */
 static float g_scroll_mon_list = 0;
+static float g_scroll_scanlog = 0;       /* tarama kayitlari scroll */
+static char  g_dash_filter[64] = {0};    /* sol cihaz listesi arama filtresi */
+static int   g_dash_filter_edit = 0;
 
 /* ===== Dosya ici prototipler ===== */
 static const char *mon_list_mac_of(const char *ip);
+static int  dash_ci_contains(const char *hay, const char *needle);
+static int  dash_dev_matches(const Device *d);
+static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng);
 static void draw_mon_list_panel(int rx, int ry, int rw, int rh);
+static void draw_blocked_list_panel(int x, int y, int w, int h, int blk_eng);
 static void draw_right_panel_logs(int rx, int ry, int rw, int rh);
 static void draw_right_panel_device(int rx, int ry, int rw, int rh);
 
@@ -166,345 +173,267 @@ void draw_header(int W) {
   }
 }
 
-/* ========== Stat Card ========== */
+/* ========== Stat Card (Sonar/Audit kompakt telemetri karti) ========== */
 void draw_stat_card(Rectangle r, const char *label, const char *value,
-                           Color valColor, const char *sub) {
-  DrawRoundedPanel(r, COLOR_SURFACE, ui_alpha(COLOR_BORDER, 140));
+                    Color valColor, const char *sub) {
+  DrawRoundedPanel(r, COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
 
-  /* Sol vurgu cizgisi */
-  DrawRectangle(r.x + 1, r.y + 8, 2, r.height - 16, ui_alpha(valColor, 90));
+  /* Sol ince vurgu cizgisi */
+  DrawRectangle((int)r.x + 1, (int)r.y + 7, 2, (int)r.height - 14,
+                ui_alpha(valColor, 145));
+
+  int compact = (r.height <= 56.0f);
+  int val_sz  = compact ? 14 : 18;
+  int lbl_y   = (int)r.y + 7;
+  int val_y   = (int)r.y + (compact ? 19 : 23);
+  int sub_y   = (int)r.y + (compact ? 38 : 45);
 
   /* Ustte mini etiket + renk noktasi */
-  DrawCircle(r.x + 14, r.y + 13, 2.5f, valColor);
-  DrawTextC(label, r.x + 22, r.y + 7, 9, COLOR_TEXT_SEC);
+  DrawCircle((int)r.x + 13, lbl_y + 4, 2.5f, valColor);
+  ui_clip_text((int)r.x + 21, lbl_y, 8, COLOR_TEXT_DIM, (int)r.width - 28,
+               label ? label : "");
 
-  DrawTextC(value, r.x + 13, r.y + 24, 20, valColor);
+  ui_clip_text((int)r.x + 12, val_y, val_sz, valColor, (int)r.width - 20,
+               value ? value : "-");
   if (sub && sub[0]) {
-    char s[96];
-    strncpy(s, sub, sizeof(s) - 1);
-    s[sizeof(s) - 1] = '\0';
-    int sw = ui_text_w(s, 10);
-    while (sw > r.width - 22 && strlen(s) > 1) {
-      size_t n = strlen(s) - 1;
-      s[n] = '\0';
-      while (n > 0 && (((unsigned char)s[n - 1]) & 0xC0) == 0x80)
-        s[--n] = '\0';
-      sw = ui_text_w(s, 10);
-    }
-    DrawTextC(s, r.x + 13, r.y + 46, 10, COLOR_TEXT_SEC);
+    ui_clip_text((int)r.x + 12, sub_y, 8, COLOR_TEXT_SEC, (int)r.width - 20,
+                 sub);
   }
 }
 
 /* Engellenen cihaz listesini motor snapshot'u ile tazele */
 void blocklist_refresh(void) { arp_block_get_snapshot(&g_arp_block); }
 
-/* Izleme listesi paneli: kapsam altindaki IP'ler + kaldir butonu.
- * Satira tiklamak ilgili cihazin detayini acar (detay paneli aynen
- * genislikte kalir). */
 static const char *mon_list_mac_of(const char *ip) {
   for (int i = 0; i < g_scan.device_count; i++)
     if (strcmp(g_scan.devices[i].ip, ip) == 0) return g_scan.devices[i].mac;
   return NULL;
 }
 
-static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
-  DrawRoundedPanel((Rectangle){rx, ry, rw, rh}, COLOR_PANEL,
-                   ui_alpha(COLOR_BORDER, 140));
-  draw_panel_title(rx + 10, ry + 10, "İZLEME LİSTESİ", 12, COLOR_GREEN);
-  DrawTextC(mon_list_active() ? "Paket izleme bu IP'lerle sınırlı"
-                              : "Boş: izleme kapalı - cihaz ekleyin",
-            rx + 10, ry + 24, 8, COLOR_TEXT_DIM);
-  /* Tum cihazlari listeye ekle / listeyi bosalt */
-  int abw = (rw - 20 - 6) / 2;
-  Rectangle mab = {rx + 10, ry + 34, abw, 22};
-  Rectangle mcb = {rx + 16 + abw, ry + 34, abw, 22};
-  int mah = CheckCollisionPointRec(GetMousePosition(), mab);
-  DrawRectangleRounded(mab, 0.3f, 6, ui_alpha(COLOR_ACCENT, mah ? 100 : 55));
-  DrawRectangleRoundedLinesEx(mab, 0.3f, 6, 1.0f, ui_alpha(COLOR_ACCENT, 190));
-  DrawTextC("TÜMÜNÜ EKLE", mab.x + (abw - ui_text_w("TÜMÜNÜ EKLE", 9)) / 2,
-            ry + 41, 9, COLOR_TEXT);
-  if (mah && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    for (int i = 0; i < g_scan.device_count; i++) {
-      const char *dip = g_scan.devices[i].ip;
-      if (!dip[0] || mon_list_has(dip)) continue;
-      if (mon_list_toggle(dip) < 0) break; /* liste dolu */
-    }
-  }
-  int mch = CheckCollisionPointRec(GetMousePosition(), mcb);
-  Color mcc = (g_mon_count > 0) ? COLOR_RED : COLOR_TEXT_DIM;
-  DrawRectangleRounded(mcb, 0.3f, 6, ui_alpha(mcc, mch ? 70 : 16));
-  DrawRectangleRoundedLinesEx(mcb, 0.3f, 6, 1.0f, ui_alpha(mcc, mch ? 220 : 50));
-  DrawTextC("BOŞALT", mcb.x + (abw - ui_text_w("BOŞALT", 9)) / 2, ry + 41, 9,
-            g_mon_count > 0 ? COLOR_TEXT : ui_alpha(COLOR_TEXT_DIM, 150));
-  if (mch && g_mon_count > 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    g_mon_count = 0;
-    g_scroll_mon_list = 0;
-    mon_list_sync_scope();   /* kapsam bosaldi: IDS artik hicbir sey izlemez */
-    if (g_capture_all || g_capture_active_ip[0]) capture_stop_all();
-  }
-
-  DrawRectangle(rx + 6, ry + 60, rw - 12, 1, ui_alpha(COLOR_BORDER, 110));
-
-  int item_h = 36;
-  int list_top = ry + 66;
-  int list_h = rh - 80;
-  float max_scroll = g_mon_count * item_h - list_h;
-  if (max_scroll < 0) max_scroll = 0;
-  if (g_scroll_mon_list > max_scroll) g_scroll_mon_list = max_scroll;
-
-  Rectangle area = {rx, list_top, rw - 10, list_h};
-  if (CheckCollisionPointRec(GetMousePosition(), area)) {
-    g_scroll_mon_list -= GetMouseWheelMove() * 30;
-    if (g_scroll_mon_list < 0) g_scroll_mon_list = 0;
-    if (g_scroll_mon_list > max_scroll) g_scroll_mon_list = max_scroll;
-  }
-
-  if (g_mon_count == 0) {
-    DrawTextC("Liste boş. 'TÜMÜNÜ EKLE' ile hepsini ekleyin.", rx + 10,
-              list_top + 8, 9, COLOR_TEXT_DIM);
-    DrawTextC("Boş liste = izleme kapalı (otomatik izleme yok).", rx + 10,
-              list_top + 26, 8, ui_alpha(COLOR_TEXT_DIM, 150));
-    DrawTextC("İzleme yalnızca listedeki IP'lere uygulanır.",
-              rx + 10, ry + rh - 14, 7, ui_alpha(COLOR_TEXT_DIM, 160));
-    return;
-  }
-
-  BeginScissorModeScaled(area.x, area.y, area.width, area.height);
-  for (int i = 0; i < g_mon_count; i++) {
-    int iy = list_top + i * item_h - (int)g_scroll_mon_list;
-    if (iy + item_h < list_top || iy > list_top + list_h) continue;
-    Rectangle row = {rx + 8, iy, rw - 30, item_h - 3};
-    int hov = CheckCollisionPointRec(GetMousePosition(), row);
-    int selected = (strcmp(g_mon_ips[i], g_selected_device_ip) == 0);
-    if (selected)
-      DrawRectangleRounded(row, 0.12f, 6, COLOR_SELECTED);
-    else if (hov)
-      DrawRectangleRounded(row, 0.12f, 6, COLOR_PANEL_HOVER);
-    if (selected)
-      DrawRectangle(row.x, row.y + 5, 3, row.height - 10, COLOR_GREEN);
-    DrawTextC(g_mon_ips[i], row.x + 12, iy + 4, 12, COLOR_TEXT);
-    const char *mm = mon_list_mac_of(g_mon_ips[i]);
-    DrawTextC(mm ? mm : "--:--:--:--:--:--", row.x + 12, iy + 21, 8,
-              COLOR_TEXT_DIM);
-    /* Kaldir (X): satiri secmeden listeden cikarir */
-    Rectangle xb = {row.x + row.width - 26, iy + 8, 24, 20};
-    int xhov = CheckCollisionPointRec(GetMousePosition(), xb);
-    DrawRectangleRounded(xb, 0.3f, 4,
-                         xhov ? ui_alpha(COLOR_RED, 70)
-                              : ui_alpha(COLOR_RED, 16));
-    DrawRectangleRoundedLinesEx(xb, 0.3f, 4, 1.0f,
-                                xhov ? ui_alpha(COLOR_RED, 220)
-                                     : ui_alpha(COLOR_RED, 50));
-    DrawTextC("X", xb.x + (24 - ui_text_w("X", 10)) / 2, iy + 11, 10,
-              xhov ? COLOR_RED : ui_alpha(COLOR_RED, 150));
-    if (xhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      mon_list_remove_at(i);
-      break;
-    }
-    if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      strncpy(g_selected_device_ip, g_mon_ips[i], MAX_IP_LEN - 1);
-      g_scroll_device_detail = 0;
-      g_selected_packet_num = -1;
-      break;
-    }
-  }
-  EndScissorMode();
-  draw_custom_scrollbar(area.x + area.width - 6, list_top, 8, list_h,
-                        g_mon_count * item_h, &g_scroll_mon_list);
-
-  DrawTextC("İzleme yalnızca listedeki IP'lere uygulanır.",
-            rx + 10, ry + rh - 14, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+static int dash_ci_contains(const char *hay, const char *needle) {
+  if (!needle || !needle[0]) return 1;
+  if (!hay || !hay[0]) return 0;
+  size_t nl = strlen(needle);
+  for (const char *p = hay; *p; p++)
+    if (strncasecmp(p, needle, nl) == 0) return 1;
+  return 0;
 }
 
-void draw_panel_dashboard(int W, int H) {
-  int y0 = GUI_CONTENT_Y;
-  char buf[64], sub[128];
+static int dash_dev_matches(const Device *d) {
+  if (!g_dash_filter[0]) return 1;
+  return dash_ci_contains(d->ip, g_dash_filter) ||
+         dash_ci_contains(d->mac, g_dash_filter) ||
+         dash_ci_contains(d->hostname, g_dash_filter) ||
+         dash_ci_contains(d->vendor, g_dash_filter);
+}
 
-  /* Ust istatistik karti: Cihaz / Gateway / Bu Cihaz */
-  int cw = (W - 32) / 3;
-  snprintf(buf, sizeof(buf), "%d", g_scan.total);
-  snprintf(sub, sizeof(sub), "Ağ: %s",
-           g_scan.network_range[0] ? g_scan.network_range : "...");
-  draw_stat_card((Rectangle){12, y0, cw, 62}, "CİHAZ", buf, COLOR_ACCENT,
-                 sub);
+/* ========== Sol Bolge: Agdaki Cihazlar + Arama/Filtre ========== */
+static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
+  DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
 
-  snprintf(buf, sizeof(buf), "%s",
-           g_scan.gateway_ip[0] ? g_scan.gateway_ip : "...");
-  snprintf(sub, sizeof(sub), "MAC: %s",
-           g_scan.gateway_mac[0] ? g_scan.gateway_mac : "-");
-  draw_stat_card((Rectangle){12 + cw + 4, y0, cw, 62}, "AĞ GEÇİDİ", buf,
-                 COLOR_GREEN, sub);
+  int cx = x + 12;
+  int cw = w - 24;
+  int cy = y + 10;
 
-  snprintf(buf, sizeof(buf), "%s",
-           g_scan.local_ip[0] ? g_scan.local_ip : "...");
-  snprintf(sub, sizeof(sub), "%s",
-           g_scan.local_iface[0] ? g_scan.local_iface : "arayüz yok");
-  draw_stat_card((Rectangle){12 + (cw + 4) * 2, y0, cw, 62}, "BU CİHAZ", buf,
-                 COLOR_CYAN, sub);
-
-  /* Sol: Cihaz listesi | Sag: Detay veya Log */
-  int list_w = 350;
-  int mon_w = 300; /* Izleme Listesi paneli genisligi */
-  int list_y = y0 + 70;
-  int list_h = H - list_y - 8;
-
-  /* Sol panel */
-  DrawRoundedPanel((Rectangle){12, list_y, list_w, list_h}, COLOR_PANEL,
-                   ui_alpha(COLOR_BORDER, 140));
-  draw_panel_title(24, list_y + 10, "AĞDAKİ CİHAZLAR", 12, COLOR_ACCENT);
-  DrawTextC("Yenileme: otonom", 24, list_y + 24, 8, COLOR_TEXT_DIM);
-
-  /* Tarama badge */
+  /* Ust baslik + otonom tarama durumu (SONAR ile ayni dil) */
+  DrawTextC("AĞDAKİ CİHAZLAR", cx, cy, 12, COLOR_TEXT);
   {
-    int bx = 12 + list_w - 74;
-    DrawRectangleRounded((Rectangle){(float)bx, (float)(list_y + 7), 62, 16},
-                         0.5f, 4,
-                         g_scan.is_scanning
-                             ? ui_alpha(COLOR_AMBER, 30)
-                             : ui_alpha(COLOR_GREEN, 22));
-    DrawTextC(g_scan.is_scanning ? "TARANIYOR" : "HAZIR", bx + 9,
-              list_y + 10, 8,
-              g_scan.is_scanning ? COLOR_AMBER : COLOR_GREEN);
-    DrawCircle(bx + 5, list_y + 15, 3,
-               g_scan.is_scanning ? COLOR_AMBER : COLOR_GREEN);
+    const char *st = g_scan.is_scanning ? "TARANIYOR" : "HAZIR";
+    Color sc = g_scan.is_scanning ? COLOR_ACCENT2 : COLOR_GREEN;
+    int stw = ui_text_w(st, 7);
+    int stx = x + w - 12 - stw;
+    draw_led((float)(stx - 8), (float)(cy + 7), 2.8f, sc, g_scan.is_scanning);
+    DrawTextC(st, stx, cy + 3, 7, sc);
+  }
+  cy += 22;
+
+  /* Eslesen cihazlari say */
+  int match_idx[MAX_DEVICES];
+  int match_n = 0;
+  for (int i = 0; i < g_scan.device_count && match_n < MAX_DEVICES; i++) {
+    if (dash_dev_matches(&g_scan.devices[i])) match_idx[match_n++] = i;
   }
 
-  /* Orta kolon geometrisi: ustte Izleme Listesi, altta Engellenen Cihazlar.
-   * Kamera listesi Dashboard'dan kalkti (SENTINEL sekmesinde yasiyor). */
-  int rx = 12 + list_w + 8;
-  int ry = list_y;
-  int rh = list_h;
-  int mon_h = rh / 2 - 4;
+  /* Bolum basligi + sayac */
+  char hint[64];
+  if (g_dash_filter[0])
+    snprintf(hint, sizeof(hint), "%d / %d cihaz", match_n, g_scan.device_count);
+  else
+    snprintf(hint, sizeof(hint), "%d cihaz · %d izlenen", g_scan.device_count,
+             g_mon_count);
+  ui_section_header(cx, cy, cw, "KEŞFEDİLENLER", COLOR_ACCENT, hint,
+                    COLOR_TEXT_DIM);
+  cy += 15;
 
-  /* Engellenen cihazlar (Agdan Kesme / ARP black-hole) paneli — orta kolonun
-   * alt yarisini tamamen doldurur; tasma durumunda ic kaydirma kullanilir. */
-  int blk_eng = arp_block_engine_ok();
-  int blk_n = g_arp_block.count;
-  int blk_top = ry + mon_h + 8;
-  int blk_x = rx;
-  int blk_w = mon_w;
-  int blk_h = rh - mon_h - 8;
-  int dev_h = list_h - 40 - 6;   /* cihaz listesi artik tam yukseklik */
-  if (dev_h < 30) dev_h = 30;
+  /* Arama / filtre kutusu */
+  {
+    int has_f = (g_dash_filter[0] != '\0');
+    Rectangle clr_r = {(float)(cx + cw - 20), (float)cy, 20.0f, 22.0f};
+    Rectangle fbox = {(float)cx, (float)cy, (float)(has_f ? cw - 24 : cw), 22.0f};
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      if (CheckCollisionPointRec(GetMousePosition(), fbox))
+        g_dash_filter_edit = 1;
+      else
+        g_dash_filter_edit = 0;
+    }
+    GuiTextBox(fbox, g_dash_filter, (int)sizeof(g_dash_filter),
+               g_dash_filter_edit != 0);
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
+      g_dash_filter_edit = 0;
+    if (!has_f && !g_dash_filter_edit) {
+      DrawTextC("Filtrele: IP, MAC, hostname, üretici...", cx + 7, cy + 7, 7,
+                ui_alpha(COLOR_TEXT_DIM, 160));
+    }
+    if (has_f && ui_action_btn(clr_r, "X", COLOR_RED, 1, 8)) {
+      g_dash_filter[0] = '\0';
+      g_dash_filter_edit = 0;
+      g_scroll_devices = 0;
+    }
+  }
+  cy += 28;
+
+  /* Sutun basliklari */
+  DrawTextC("CİHAZ / MAC", cx + 4, cy, 7, COLOR_TEXT_DIM);
+  {
+    const char *rh = "KAPSAM / ENGEL";
+    DrawTextC(rh, cx + cw - ui_text_w(rh, 7) - 4, cy, 7, COLOR_TEXT_DIM);
+  }
+  cy += 12;
+
+  /* Ic liste kutusu (SONAR hedef listesiyle birebir ayni derinlik) */
+  int footer_h = 22;
+  int list_h = (y + h - footer_h) - cy;
+  if (list_h < 40) list_h = 40;
+  Rectangle lb = {(float)cx, (float)cy, (float)cw, (float)list_h};
+  DrawRectangleRounded(lb, 0.025f, 4, (Color){18, 18, 20, 255});
+  DrawRectangleRoundedLinesEx(lb, 0.025f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
 
   int item_h = 40;
-  int visible_items = (dev_h - 6) / item_h;
-  float max_scroll = (g_scan.device_count - visible_items) * item_h;
-  if (max_scroll < 0)
-    max_scroll = 0;
+  float content_h = (float)match_n * item_h + 4.0f;
+  float max_scroll = content_h - (float)list_h;
+  if (max_scroll < 0) max_scroll = 0;
+  if (g_scroll_devices > max_scroll) g_scroll_devices = max_scroll;
+  if (g_scroll_devices < 0) g_scroll_devices = 0;
 
-  Rectangle list_area = {12, list_y + 40, list_w, dev_h};
-  if (CheckCollisionPointRec(GetMousePosition(), list_area)) {
-    g_scroll_devices -= GetMouseWheelMove() * 30;
-    if (g_scroll_devices < 0)
-      g_scroll_devices = 0;
-    if (g_scroll_devices > max_scroll)
-      g_scroll_devices = max_scroll;
+  if (CheckCollisionPointRec(GetMousePosition(), lb) && max_scroll > 0) {
+    g_scroll_devices -= GetMouseWheelMove() * 30.0f;
+    if (g_scroll_devices < 0) g_scroll_devices = 0;
+    if (g_scroll_devices > max_scroll) g_scroll_devices = max_scroll;
   }
 
-  BeginScissorModeScaled(12, list_y + 40, list_w, dev_h);
-  for (int i = 0; i < g_scan.device_count; i++) {
-    int iy = list_y + 42 + i * item_h - (int)g_scroll_devices;
-    if (iy + item_h < list_y + 40 || iy > list_y + 40 + dev_h)
-      continue;
+  BeginScissorModeScaled(cx + 1, cy + 1,
+                         max_scroll > 0 ? (cw - 8) : (cw - 2), list_h - 2);
+  if (match_n == 0) {
+    const char *empty_msg =
+        g_scan.device_count == 0
+            ? "Otonom tarama cihazları keşfediyor..."
+            : "Filtreye uyan cihaz bulunamadı.";
+    DrawTextC(empty_msg, cx + 10, cy + 12, 8, COLOR_TEXT_DIM);
+  }
 
-    Device *d = &g_scan.devices[i];
-    Rectangle item_r = {16, iy, list_w - 24, item_h - 3};
-    int is_sel = (strcmp(d->ip, g_selected_device_ip) == 0);
-    int hover = CheckCollisionPointRec(GetMousePosition(), item_r);
-    int is_gw = (strcmp(d->ip, g_scan.gateway_ip) == 0);
+  for (int vi = 0; vi < match_n; vi++) {
+    int iy = cy + 3 + vi * item_h - (int)g_scroll_devices;
+    if (iy + item_h < cy || iy > cy + list_h) continue;
+
+    Device *d = &g_scan.devices[match_idx[vi]];
+    int row_w = cw - (max_scroll > 0 ? 12 : 6);
+    Rectangle item_r = {(float)(cx + 3), (float)iy, (float)row_w,
+                        (float)(item_h - 3)};
+    int is_sel   = (strcmp(d->ip, g_selected_device_ip) == 0);
+    int is_gw    = (strcmp(d->ip, g_scan.gateway_ip) == 0);
     int is_local = (strcmp(d->ip, g_scan.local_ip) == 0);
-    int is_blk = arp_block_is_blocked(d->ip);
-    Color tagc = is_gw ? COLOR_AMBER : (is_local ? COLOR_GREEN : COLOR_TEXT_DIM);
-    const char *tag =
-        is_gw ? "AĞ GEÇİDİ" : (is_local ? "BU CİHAZ" : "CİHAZ");
+    int is_blk   = arp_block_is_blocked(d->ip);
+    int mon_act  = mon_list_has(d->ip);
+    int hover    = CheckCollisionPointRec(GetMousePosition(), item_r);
 
-    /* Zemin: secili / hover / engelli (kirmizi ton) */
-    Color bg = is_sel ? COLOR_SELECTED
-                      : (hover ? COLOR_PANEL_HOVER : (Color){0, 0, 0, 0});
-    if (is_blk)
-      bg = ui_mix(bg, COLOR_RED, 0.10f);
-    if (is_sel || hover || is_blk)
-      DrawRectangleRounded(item_r, 0.12f, 6, bg);
-    if (is_sel)
-      DrawRectangle(item_r.x, item_r.y + 6, 3, item_r.height - 12,
-                    COLOR_ACCENT);
-
-    /* Hizli engelle/geri al butonu sagda; rozet IZLE'in solunda */
-    int btn_x = item_r.x + item_r.width - 44;
-    Rectangle mbtn = {btn_x - 40, iy + 8, 34, 22};
-    int tagw = ui_text_w(tag, 7) + 10;
-
-    /* Uzun IPv6 adresleri rozete carpmasin */
-    char ip_fit[MAX_IP_LEN];
-    snprintf(ip_fit, sizeof(ip_fit), "%s", d->ip);
-    int ip_max_w = (int)(mbtn.x - tagw - 12) - (int)(item_r.x + 14);
-    if (ip_max_w > 24 && ui_text_w(ip_fit, 12) > ip_max_w) {
-      int dots_w = ui_text_w("...", 12);
-      size_t n = strlen(ip_fit);
-      while (n > 1 && ui_text_w(ip_fit, 12) + dots_w > ip_max_w)
-        ip_fit[--n] = '\0';
-      snprintf(ip_fit + n, sizeof(ip_fit) - n, "...");
+    /* Satir zemini (SONAR satir hiyerarsisi) */
+    if (is_sel) {
+      DrawRectangleRounded(item_r, 0.14f, 5, ui_alpha(COLOR_ACCENT, 28));
+      DrawRectangleRoundedLinesEx(item_r, 0.14f, 5, 1.0f,
+                                  ui_alpha(COLOR_ACCENT, 120));
+      DrawRectangle((int)item_r.x + 1, (int)item_r.y + 5, 2,
+                    (int)item_r.height - 10, COLOR_ACCENT);
+    } else if (is_blk) {
+      DrawRectangleRounded(item_r, 0.14f, 5,
+                           ui_alpha(COLOR_RED, hover ? 28 : 16));
+      DrawRectangle((int)item_r.x + 1, (int)item_r.y + 5, 2,
+                    (int)item_r.height - 10, COLOR_RED);
+    } else if (hover) {
+      DrawRectangleRounded(item_r, 0.14f, 5, (Color){255, 255, 255, 10});
+    } else if (vi & 1) {
+      DrawRectangleRounded(item_r, 0.14f, 5, (Color){255, 255, 255, 3});
     }
-    DrawTextC(ip_fit, item_r.x + 14, iy + 5, 12, COLOR_TEXT);
-    if (is_sel)
-      DrawTextC(ip_fit, item_r.x + 15, iy + 6, 12, COLOR_ACCENT);
-    if (is_blk)
-      DrawTextC(ip_fit, item_r.x + 14, iy + 5, 12, COLOR_RED);
-    DrawTextC(d->mac, item_r.x + 14, iy + 21, 8, COLOR_TEXT_DIM);
 
-    /* Izleme listesi ekle/cikar butonu (izin butonunun solunda) */
-    int mon_act = mon_list_has(d->ip);
-    int mhov = CheckCollisionPointRec(GetMousePosition(), mbtn);
-    /* Izlenmiyor: yesil (ekle) — izleniyor: red (listede) — KES/AÇ ile karismaz */
-    Color mcol = mon_act ? COLOR_RED_MON : COLOR_GREEN;
-    DrawRectangleRounded(mbtn, 0.3f, 6, ui_alpha(mcol, mhov ? 150 : 80));
-    DrawRectangleRoundedLinesEx(mbtn, 0.3f, 6, 1.0f, ui_alpha(mcol, 235));
-    DrawTextC("İZLE", mbtn.x + (34 - ui_text_w("İZLE", 8)) / 2, iy + 15, 8,
-              COLOR_TEXT);
-    if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    /* Sag aksiyon butonlari: IZLE (yesil cip) + KES/AC (kirmizi/amber) */
+    Rectangle tbtn = {item_r.x + item_r.width - 42, (float)(iy + 8), 38, 20};
+    Rectangle mbtn = {tbtn.x - 44, (float)(iy + 8), 40, 20};
+    int over_mbtn = CheckCollisionPointRec(GetMousePosition(), mbtn);
+    int over_tbtn = CheckCollisionPointRec(GetMousePosition(), tbtn);
+
+    if (ui_toggle_chip(mbtn, "İZLE", mon_act, COLOR_GREEN, 1, 8)) {
       mon_list_toggle(d->ip);
       continue;
     }
 
-    DrawRectangleRounded(
-        (Rectangle){mbtn.x - tagw - 6, iy + 6, tagw, 12}, 0.5f, 4,
-        ui_alpha(tagc, 18));
-    DrawTextC(tag, mbtn.x - tagw - 1, iy + 8, 7, tagc);
-
     int can_toggle = blk_eng && !is_gw && !is_local;
-    Rectangle tbtn = {btn_x, iy + 8, 36, 22};
-    int bhov = CheckCollisionPointRec(GetMousePosition(), tbtn);
-    if (can_toggle) {
-      /* KES: kirmizi — AÇ (engeli kaldir): amber; İZLE yesil/cyan */
-      Color bcol = is_blk ? COLOR_AMBER : COLOR_RED;
-      DrawRectangleRounded(tbtn, 0.3f, 6, ui_alpha(bcol, bhov ? 150 : 80));
-      DrawRectangleRoundedLinesEx(tbtn, 0.3f, 6, 1.0f, ui_alpha(bcol, 235));
-      DrawTextC(is_blk ? "AÇ" : "KES",
-                tbtn.x + (36 - ui_text_w(is_blk ? "AÇ" : "KES", 8)) / 2,
-                iy + 15, 8, COLOR_TEXT);
-      if (bhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        /* KES/AC — satir secimini tetikleme */
-        arp_block_set(d->ip, d->mac, is_blk ? 0 : 1);
-        arp_block_get_snapshot(&g_arp_block);
-        continue;
-      }
-    } else {
-      /* Ag gecidi / bu cihaz engellenemez: pasif buton */
-      DrawRectangleRounded(tbtn, 0.3f, 6, (Color){255, 255, 255, 10});
-      DrawTextC(is_blk ? "AÇ" : "KES",
-                tbtn.x + (36 - ui_text_w(is_blk ? "AÇ" : "KES", 8)) / 2,
-                iy + 15, 8, ui_alpha(COLOR_TEXT_DIM, 120));
+    Color bcol = is_blk ? COLOR_ACCENT2 : COLOR_RED;
+    if (ui_action_btn(tbtn, is_blk ? "AÇ" : "KES", bcol, can_toggle, 8)) {
+      arp_block_set(d->ip, d->mac, is_blk ? 0 : 1);
+      arp_block_get_snapshot(&g_arp_block);
+      continue;
     }
 
-    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    /* Sol bilgi satiri: durum noktasi + IP + rol rozeti */
+    Color dotc = is_blk ? COLOR_RED
+                        : (mon_act ? COLOR_GREEN
+                                   : (is_gw ? COLOR_ACCENT2 : COLOR_TEXT_DIM));
+    DrawCircle((int)item_r.x + 10, iy + 11, 2.5f, dotc);
+
+    int text_x = (int)item_r.x + 19;
+    int text_lim = (int)mbtn.x - 6;
+
+    const char *pill_txt = is_blk ? "KESİK"
+                                  : (is_gw ? "AĞ GEÇİDİ"
+                                           : (is_local ? "YEREL" : NULL));
+    Color pill_col = is_blk ? COLOR_RED
+                            : (is_gw ? COLOR_ACCENT2 : COLOR_GREEN);
+    int pill_need = pill_txt ? (ui_text_w(pill_txt, 7) + 16) : 0;
+
+    int ip_max_w = text_lim - text_x - pill_need;
+    if (ip_max_w < 68) {
+      pill_txt = NULL; /* dar alanda IP oncelikli */
+      ip_max_w = text_lim - text_x;
+    }
+    ui_clip_text(text_x, iy + 6, 9, is_blk ? COLOR_RED : COLOR_TEXT, ip_max_w,
+                 d->ip);
+
+    if (pill_txt) {
+      int ipw = ui_text_w(d->ip, 9);
+      if (ipw > ip_max_w) ipw = ip_max_w;
+      int px = text_x + ipw + 6;
+      if (px + ui_text_w(pill_txt, 7) + 10 <= text_lim)
+        ui_pill_badge(px, iy + 4, pill_txt, 7, pill_col);
+    }
+
+    /* Ikinci satir: MAC + varsa hostname/uretici */
+    char sub[160];
+    const char *extra = d->hostname[0] ? d->hostname : d->vendor;
+    if (extra && extra[0])
+      snprintf(sub, sizeof(sub), "%s  ·  %s", d->mac, extra);
+    else
+      snprintf(sub, sizeof(sub), "%s", d->mac[0] ? d->mac : "--:--:--:--:--:--");
+    ui_clip_text(text_x, iy + 22, 7, COLOR_TEXT_DIM, text_lim - text_x, sub);
+
+    /* Satir secimi (butonlara tiklanmadiysa) */
+    if (hover && !over_mbtn && !over_tbtn &&
+        IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_sel) {
-        /* Cihaz deselect — izleme header'dan yonetilir, burada durmaz */
         g_selected_device_ip[0] = '\0';
         g_selected_packet_num = -1;
       } else {
-        /* Baska cihaz secildi — izleme header'dan yonetilir, burada durmaz */
         strncpy(g_selected_device_ip, d->ip, MAX_IP_LEN - 1);
+        g_selected_device_ip[MAX_IP_LEN - 1] = '\0';
         g_scroll_device_detail = 0;
         g_selected_packet_num = -1;
       }
@@ -512,92 +441,331 @@ void draw_panel_dashboard(int W, int H) {
   }
   EndScissorMode();
 
-  draw_custom_scrollbar(12 + list_w - 10, list_y + 40, 10, dev_h,
-                        g_scan.device_count * item_h, &g_scroll_devices);
+  if (max_scroll > 0)
+    draw_custom_scrollbar((float)(cx + cw - 5), (float)cy, 5.0f, (float)list_h,
+                          content_h, &g_scroll_devices);
 
-  /* --- Engellenen cihazlar paneli --- */
+  /* Alt durum seridi */
+  int fy = y + h - 16;
+  DrawTextC("Yenileme: otonom (15s)", cx, fy, 7, COLOR_TEXT_DIM);
+  char sbuf[32];
+  snprintf(sbuf, sizeof(sbuf), "Oturum #%d", g_scan.scan_count);
+  DrawTextC(sbuf, cx + cw - ui_text_w(sbuf, 7), fy, 7, COLOR_TEXT_DIM);
+}
+
+/* ========== Orta-Sol Kart: Izleme Listesi ========== */
+static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
+  DrawRoundedPanel((Rectangle){(float)rx, (float)ry, (float)rw, (float)rh},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+
+  int cx = rx + 10;
+  int cw = rw - 20;
+
+  /* Baslik + sayac + sagda kompakt aksiyon butonlari */
+  DrawRectangle(cx, ry + 10, 3, 9, COLOR_GREEN);
+  DrawTextC("İZLEME LİSTESİ", cx + 9, ry + 9, 9, COLOR_TEXT);
+
+  const char *add_lbl = (rw < 260) ? "TÜMÜ" : "TÜMÜNÜ EKLE";
+  int clear_w = ui_text_w("BOŞALT", 7) + 16;
+  int add_w   = ui_text_w(add_lbl, 7) + 16;
+  Rectangle mcb = {(float)(rx + rw - 10 - clear_w), (float)(ry + 6),
+                   (float)clear_w, 18.0f};
+  Rectangle mab = {mcb.x - 4.0f - (float)add_w, (float)(ry + 6),
+                   (float)add_w, 18.0f};
   {
-    Color blk_border = blk_n > 0 ? ui_alpha(COLOR_RED, 130)
-                                 : ui_alpha(COLOR_BORDER, 120);
-    DrawRoundedPanel((Rectangle){blk_x, blk_top, blk_w, blk_h},
-                     COLOR_SURFACE, blk_border);
-
-    DrawTextC("ENGELLENEN CIHAZLAR", blk_x + 10, blk_top + 8, 9,
-              blk_n > 0 ? COLOR_RED : COLOR_ACCENT);
-    const char *mst = blk_eng ? "MOTOR AKTIF" : "MOTOR YOK";
-    Color msc = blk_eng ? COLOR_GREEN : COLOR_RED;
-    draw_led(blk_x + blk_w - 20, blk_top + 13, 2.0f, msc, 0);
-    DrawTextC(mst, blk_x + blk_w - 20 - ui_text_w(mst, 7) - 8, blk_top + 9,
-              7, msc);
-    DrawRectangle(blk_x + 6, blk_top + 24, blk_w - 12, 1,
-                  ui_alpha(COLOR_BORDER, 110));
-
-    int blist_top = blk_top + 30;
-    int blist_h = blk_h - 32;
-
-    if (blk_n == 0) {
-      DrawTextC(blk_eng
-                    ? "Engel yok. Cihaz satırındaki 'KES' ile ağdan kesin."
-                    : "ARP motoru kapalı (root/cap_net_raw gerekli).",
-                blk_x + 10, blist_top, 8,
-                blk_eng ? COLOR_TEXT_DIM : ui_alpha(COLOR_RED, 170));
-    } else {
-      int blk_row_h = 30;
-      float max_blk = blk_n * blk_row_h - (blist_h - 2);
-      if (max_blk < 0) max_blk = 0;
-      if (g_scroll_blk > max_blk)
-        g_scroll_blk = max_blk;
-      Rectangle blk_area = {blk_x, blist_top, blk_w - 8, blist_h};
-      if (CheckCollisionPointRec(GetMousePosition(), blk_area)) {
-        g_scroll_blk -= GetMouseWheelMove() * 30;
-        if (g_scroll_blk < 0)
-          g_scroll_blk = 0;
-        if (g_scroll_blk > max_blk)
-          g_scroll_blk = max_blk;
-      }
-      BeginScissorModeScaled(blk_x, blist_top, blk_w, blist_h);
-      for (int i = 0; i < blk_n; i++) {
-        ArpBlockEntry *be = &g_arp_block.entries[i];
-        int by = blist_top + i * blk_row_h - (int)g_scroll_blk;
-        if (by + blk_row_h < blist_top || by > blist_top + blist_h)
-          continue;
-        Rectangle brow = {blk_x + 6, by, blk_w - 22, blk_row_h - 2};
-        int bhov = CheckCollisionPointRec(GetMousePosition(), brow);
-        if (bhov)
-          DrawRectangleRounded(brow, 0.1f, 4, ui_alpha(COLOR_RED, 20));
-        DrawTextC(be->ip, brow.x + 6, by + 4, 9, COLOR_RED);
-        char bl2[96];
-        snprintf(bl2, sizeof(bl2), "%s  |  %s",
-                 be->mac[0] ? be->mac : "--:--:--:--:--:--",
-                 be->blocked_at[0] ? be->blocked_at : "--:--:--");
-        DrawTextC(bl2, brow.x + 6, by + 16, 7, COLOR_TEXT_DIM);
-        Rectangle rbtn = {brow.x + brow.width - 64, by + 5, 60, 18};
-        int rhov = CheckCollisionPointRec(GetMousePosition(), rbtn);
-        DrawRectangleRounded(rbtn, 0.25f, 4,
-                             ui_alpha(COLOR_GREEN, rhov ? 100 : 50));
-        DrawRectangleRoundedLinesEx(rbtn, 0.25f, 4, 1.0f,
-                                    ui_alpha(COLOR_GREEN, 160));
-        DrawTextC("GERİ AL", rbtn.x + (60 - ui_text_w("GERİ AL", 8)) / 2,
-                  by + 10, 8, COLOR_TEXT);
-        if (rhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-          arp_block_set(be->ip, be->mac, 0);
-          arp_block_get_snapshot(&g_arp_block);
-        }
-      }
-      EndScissorMode();
-      draw_custom_scrollbar(blk_x + blk_w - 10, blist_top, 10, blist_h,
-                            blk_n * blk_row_h, &g_scroll_blk);
+    char cnt[24];
+    snprintf(cnt, sizeof(cnt), "%d", g_mon_count);
+    int bx = cx + 9 + ui_text_w("İZLEME LİSTESİ", 9) + 6;
+    if (bx + ui_text_w(cnt, 7) + 14 < (int)mab.x) {
+      ui_pill_badge(bx, ry + 7, cnt, 7,
+                    g_mon_count > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
     }
   }
 
-  /* Orta kolon: ustte Izleme Listesi; altta Engellenen Cihazlar (yukarida
-   * cizildi). Sag: detay veya log. */
-  draw_mon_list_panel(rx, ry, mon_w, mon_h);
-  int lrx = rx + mon_w + 8;
-  if (g_selected_device_ip[0]) {
-    draw_right_panel_device(lrx, ry, W - lrx - 12, rh);
+  if (ui_action_btn(mab, add_lbl, COLOR_ACCENT2,
+                    g_scan.device_count > 0, 7)) {
+    for (int i = 0; i < g_scan.device_count; i++) {
+      const char *dip = g_scan.devices[i].ip;
+      if (!dip[0] || mon_list_has(dip)) continue;
+      if (mon_list_toggle(dip) < 0) break;
+    }
+  }
+  if (ui_action_btn(mcb, "BOŞALT", COLOR_RED, g_mon_count > 0, 7)) {
+    g_mon_count = 0;
+    g_scroll_mon_list = 0;
+    mon_list_sync_scope();
+    if (g_capture_all || g_capture_active_ip[0]) capture_stop_all();
+  }
+
+  DrawRectangle(rx + 6, ry + 29, rw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+
+  int list_top = ry + 34;
+  int list_h   = rh - 52;
+  if (list_h < 24) list_h = 24;
+
+  if (g_mon_count == 0) {
+    ui_clip_text(cx, list_top + 4, 8, COLOR_TEXT_DIM, cw,
+                 "Liste boş — sol listeden İZLE veya TÜMÜNÜ EKLE ile ekleyin.");
+    ui_clip_text(cx, list_top + 19, 7, ui_alpha(COLOR_TEXT_DIM, 160), cw,
+                 "Boş liste = paket izleme, ARP spoof ve IDS kapsamı kapalı.");
   } else {
-    draw_right_panel_logs(lrx, ry, W - lrx - 12, rh);
+    int item_h = 24;
+    float content_h = (float)(g_mon_count * item_h);
+    float max_scroll = content_h - (float)list_h;
+    if (max_scroll < 0) max_scroll = 0;
+    if (g_scroll_mon_list > max_scroll) g_scroll_mon_list = max_scroll;
+    if (g_scroll_mon_list < 0) g_scroll_mon_list = 0;
+
+    Rectangle area = {(float)rx, (float)list_top, (float)rw, (float)list_h};
+    if (CheckCollisionPointRec(GetMousePosition(), area) && max_scroll > 0) {
+      g_scroll_mon_list -= GetMouseWheelMove() * 26.0f;
+      if (g_scroll_mon_list < 0) g_scroll_mon_list = 0;
+      if (g_scroll_mon_list > max_scroll) g_scroll_mon_list = max_scroll;
+    }
+
+    BeginScissorModeScaled(rx + 4, list_top,
+                           max_scroll > 0 ? (rw - 12) : (rw - 8), list_h);
+    for (int i = 0; i < g_mon_count; i++) {
+      int iy = list_top + i * item_h - (int)g_scroll_mon_list;
+      if (iy + item_h < list_top || iy > list_top + list_h) continue;
+      int row_w = rw - (max_scroll > 0 ? 18 : 12);
+      Rectangle row = {(float)(rx + 6), (float)iy, (float)row_w,
+                       (float)(item_h - 2)};
+      int hov = CheckCollisionPointRec(GetMousePosition(), row);
+      int sel = (strcmp(g_mon_ips[i], g_selected_device_ip) == 0);
+
+      if (sel) {
+        DrawRectangleRounded(row, 0.16f, 4, ui_alpha(COLOR_ACCENT, 26));
+        DrawRectangleRoundedLinesEx(row, 0.16f, 4, 1.0f,
+                                    ui_alpha(COLOR_ACCENT, 110));
+      } else if (hov) {
+        DrawRectangleRounded(row, 0.16f, 4, (Color){255, 255, 255, 10});
+      } else if (i & 1) {
+        DrawRectangleRounded(row, 0.16f, 4, (Color){255, 255, 255, 3});
+      }
+
+      DrawCircle((int)row.x + 8, iy + 11, 2.5f, COLOR_GREEN);
+
+      Rectangle xb = {row.x + row.width - 22, (float)(iy + 3), 18.0f, 16.0f};
+      int over_x = CheckCollisionPointRec(GetMousePosition(), xb);
+
+      int ip_x = (int)row.x + 17;
+      DrawTextC(g_mon_ips[i], ip_x, iy + 6, 9, COLOR_TEXT);
+
+      const char *mm = mon_list_mac_of(g_mon_ips[i]);
+      if (mm && mm[0]) {
+        int mac_x = ip_x + ui_text_w(g_mon_ips[i], 9) + 10;
+        int mac_max = (int)xb.x - 6 - mac_x;
+        if (mac_max > 40)
+          ui_clip_text(mac_x, iy + 7, 7, COLOR_TEXT_DIM, mac_max, mm);
+      }
+
+      if (ui_action_btn(xb, "X", COLOR_RED, 1, 7)) {
+        mon_list_remove_at(i);
+        break;
+      }
+      if (hov && !over_x && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        strncpy(g_selected_device_ip, g_mon_ips[i], MAX_IP_LEN - 1);
+        g_selected_device_ip[MAX_IP_LEN - 1] = '\0';
+        g_scroll_device_detail = 0;
+        g_selected_packet_num = -1;
+        break;
+      }
+    }
+    EndScissorMode();
+    if (max_scroll > 0)
+      draw_custom_scrollbar((float)(rx + rw - 7), (float)list_top, 5.0f,
+                            (float)list_h, content_h, &g_scroll_mon_list);
+  }
+
+  const char *foot = mon_list_active()
+                         ? "Kapsam aktif: paket izleme ve IDS bu IP'lerle sınırlı."
+                         : "Kapsam pasif: izleme için en az bir cihaz ekleyin.";
+  ui_clip_text(cx, ry + rh - 14, 7, COLOR_TEXT_DIM, cw, foot);
+}
+
+/* ========== Orta-Sag Kart: Engellenen Cihazlar (ARP Black-Hole) ========== */
+static void draw_blocked_list_panel(int x, int y, int w, int h, int blk_eng) {
+  int blk_n = g_arp_block.count;
+  Color bdr = blk_n > 0 ? ui_alpha(COLOR_RED, 130)
+                        : ui_alpha(COLOR_BORDER, 130);
+  DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
+                   COLOR_SURFACE, bdr);
+
+  int cx = x + 10;
+  int cw = w - 20;
+
+  /* Motor durumu */
+  int mot_left = x + w - 10;
+  {
+    const char *mst = blk_eng ? "MOTOR AKTİF" : "MOTOR YOK";
+    Color msc = blk_eng ? COLOR_GREEN : COLOR_RED;
+    int mw = ui_text_w(mst, 7);
+    int mx = x + w - 10 - mw;
+    mot_left = mx - 14;
+    draw_led((float)(mx - 7), (float)(y + 13), 2.5f, msc, 0);
+    DrawTextC(mst, mx, y + 10, 7, msc);
+  }
+
+  DrawRectangle(cx, y + 10, 3, 9, COLOR_RED);
+  int title_max = mot_left - (cx + 9) - 4;
+  ui_clip_text(cx + 9, y + 9, 9, blk_n > 0 ? COLOR_RED : COLOR_TEXT,
+               title_max > 40 ? title_max : 40, "ENGELLENEN CİHAZLAR");
+  if (blk_n > 0) {
+    char cnt[24];
+    snprintf(cnt, sizeof(cnt), "%d", blk_n);
+    int bx = cx + 9 + ui_text_w("ENGELLENEN CİHAZLAR", 9) + 6;
+    if (bx + ui_text_w(cnt, 7) + 12 < mot_left)
+      ui_pill_badge(bx, y + 7, cnt, 7, COLOR_RED);
+  }
+
+  DrawRectangle(x + 6, y + 29, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
+
+  int blist_top = y + 34;
+  int blist_h   = h - 52;
+  if (blist_h < 24) blist_h = 24;
+
+  if (blk_n == 0) {
+    ui_clip_text(
+        cx, blist_top + 4, 8,
+        blk_eng ? COLOR_TEXT_DIM : ui_alpha(COLOR_RED, 180), cw,
+        blk_eng ? "Engelli cihaz yok — sol listeden KES ile ağdan kesin."
+                : "ARP motoru kapalı (root / cap_net_raw gerekli).");
+  } else {
+    int row_h = 28;
+    float content_h = (float)(blk_n * row_h);
+    float max_blk = content_h - (float)blist_h;
+    if (max_blk < 0) max_blk = 0;
+    if (g_scroll_blk > max_blk) g_scroll_blk = max_blk;
+    if (g_scroll_blk < 0) g_scroll_blk = 0;
+
+    Rectangle area = {(float)x, (float)blist_top, (float)w, (float)blist_h};
+    if (CheckCollisionPointRec(GetMousePosition(), area) && max_blk > 0) {
+      g_scroll_blk -= GetMouseWheelMove() * 26.0f;
+      if (g_scroll_blk < 0) g_scroll_blk = 0;
+      if (g_scroll_blk > max_blk) g_scroll_blk = max_blk;
+    }
+
+    BeginScissorModeScaled(x + 4, blist_top,
+                           max_blk > 0 ? (w - 12) : (w - 8), blist_h);
+    for (int i = 0; i < blk_n; i++) {
+      ArpBlockEntry *be = &g_arp_block.entries[i];
+      int by = blist_top + i * row_h - (int)g_scroll_blk;
+      if (by + row_h < blist_top || by > blist_top + blist_h) continue;
+
+      int row_w = w - (max_blk > 0 ? 18 : 12);
+      Rectangle brow = {(float)(x + 6), (float)by, (float)row_w,
+                        (float)(row_h - 2)};
+      int bhov = CheckCollisionPointRec(GetMousePosition(), brow);
+      if (bhov)
+        DrawRectangleRounded(brow, 0.14f, 4, ui_alpha(COLOR_RED, 22));
+      else if (i & 1)
+        DrawRectangleRounded(brow, 0.14f, 4, (Color){255, 255, 255, 3});
+
+      DrawCircle((int)brow.x + 8, by + 13, 2.5f, COLOR_RED);
+
+      Rectangle rbtn = {brow.x + brow.width - 56, (float)(by + 4), 52.0f, 18.0f};
+      int text_max = (int)rbtn.x - 6 - ((int)brow.x + 17);
+      ui_clip_text((int)brow.x + 17, by + 3, 9, COLOR_RED, text_max, be->ip);
+
+      char meta[96];
+      snprintf(meta, sizeof(meta), "%s  ·  %s",
+               be->mac[0] ? be->mac : "--:--:--:--:--:--",
+               be->blocked_at[0] ? be->blocked_at : "--:--:--");
+      ui_clip_text((int)brow.x + 17, by + 15, 7, COLOR_TEXT_DIM, text_max,
+                   meta);
+
+      if (ui_action_btn(rbtn, "GERİ AL", COLOR_GREEN, 1, 7)) {
+        arp_block_set(be->ip, be->mac, 0);
+        arp_block_get_snapshot(&g_arp_block);
+        break;
+      }
+    }
+    EndScissorMode();
+    if (max_blk > 0)
+      draw_custom_scrollbar((float)(x + w - 7), (float)blist_top, 5.0f,
+                            (float)blist_h, content_h, &g_scroll_blk);
+  }
+
+  ui_clip_text(cx, y + h - 14, 7, COLOR_TEXT_DIM, cw,
+               "ARP black-hole ile seçili cihazın ağ erişimi kesilir.");
+}
+
+/* ========== Ana Dashboard Paneli (2-Bolgeli Sonar/Audit Mimarisi) ========== */
+void draw_panel_dashboard(int W, int H) {
+  int y0      = GUI_CONTENT_Y;
+  int pad     = 12;
+  int gap     = 10;
+  int total_h = H - y0 - pad;
+  if (total_h < 200) total_h = 200;
+
+  int blk_eng = arp_block_engine_ok();
+
+  /* 1) Sol Bolge: Agdaki Cihazlar (SONAR sol paneliyle ayni genislik/ritim) */
+  int left_w = (W < 1020) ? 320 : 384;
+  draw_dash_devices_panel(pad, y0, left_w, total_h, blk_eng);
+
+  /* 2) Sag Bolge: Telemetri + Izleme/Engel + Detay/Canli Log */
+  int rx = pad + left_w + gap;
+  int rw = W - rx - pad;
+  if (rw < 300) rw = 300;
+
+  /* 2a) Ust telemetri seridi: 3 kompakt kart (CIHAZ / AG GECIDI / BU CIHAZ) */
+  int top_h = 54;
+  int card_gap = 8;
+  int cw = (rw - card_gap * 2) / 3;
+  char buf[64], sub[128];
+
+  snprintf(buf, sizeof(buf), "%d", g_scan.total);
+  snprintf(sub, sizeof(sub), "Ağ: %s",
+           g_scan.network_range[0] ? g_scan.network_range : "...");
+  draw_stat_card((Rectangle){(float)rx, (float)y0, (float)cw, (float)top_h},
+                 "CİHAZ", buf, COLOR_ACCENT, sub);
+
+  snprintf(buf, sizeof(buf), "%s",
+           g_scan.gateway_ip[0] ? g_scan.gateway_ip : "...");
+  snprintf(sub, sizeof(sub), "MAC: %s",
+           g_scan.gateway_mac[0] ? g_scan.gateway_mac : "-");
+  draw_stat_card(
+      (Rectangle){(float)(rx + cw + card_gap), (float)y0, (float)cw, (float)top_h},
+      "AĞ GEÇİDİ", buf, COLOR_ACCENT2, sub);
+
+  snprintf(buf, sizeof(buf), "%s",
+           g_scan.local_ip[0] ? g_scan.local_ip : "...");
+  snprintf(sub, sizeof(sub), "%s",
+           g_scan.local_iface[0] ? g_scan.local_iface : "arayüz yok");
+  int c3x = rx + (cw + card_gap) * 2;
+  draw_stat_card(
+      (Rectangle){(float)c3x, (float)y0, (float)(rx + rw - c3x), (float)top_h},
+      "BU CİHAZ", buf, COLOR_GREEN, sub);
+
+  /* 2b) Orta satir: yan yana Izleme Listesi ve Engellenen Cihazlar */
+  int mid_y = y0 + top_h + gap;
+  int mid_h = (total_h - top_h - gap * 2) * 39 / 100;
+  if (mid_h < 164) mid_h = 164;
+  if (mid_h > 220) mid_h = 220;
+  int half_w = (rw - gap) / 2;
+
+  draw_mon_list_panel(rx, mid_y, half_w, mid_h);
+  draw_blocked_list_panel(rx + half_w + gap, mid_y, rw - half_w - gap, mid_h,
+                          blk_eng);
+
+  /* 2c) Alt bolge: cihaz seciliyse kompakt Cihaz Detayi + altta Tarama Kayitlari;
+   * secili degilse Tarama Kayitlari tam yukseklik. */
+  int bot_y = mid_y + mid_h + gap;
+  int bot_h = (y0 + total_h) - bot_y;
+  if (bot_h < 80) bot_h = 80;
+
+  if (g_selected_device_ip[0]) {
+    int det_h = 132;
+    if (bot_h - det_h - gap < 90) det_h = bot_h / 2;
+    if (det_h < 100) det_h = 100;
+    draw_right_panel_device(rx, bot_y, rw, det_h);
+    int log_y = bot_y + det_h + gap;
+    int log_h = (bot_y + bot_h) - log_y;
+    if (log_h >= 64) draw_right_panel_logs(rx, log_y, rw, log_h);
+  } else {
+    draw_right_panel_logs(rx, bot_y, rw, bot_h);
   }
 }
 
@@ -671,71 +839,108 @@ void capture_start_for(const char *ip) {
   }
 }
 
-/* Sag panel: Tarama loglari (cihaz secili degilken) */
+/* Alt sag panel: Tarama kayitlari (SENTINEL AUDIT CANLI LOG ile birebir dil) */
 static void draw_right_panel_logs(int rx, int ry, int rw, int rh) {
-  DrawRoundedPanel((Rectangle){rx, ry, rw, rh}, COLOR_PANEL,
-                   ui_alpha(COLOR_BORDER, 140));
-  draw_panel_title(rx + 12, ry + 10, "TARAMA KAYITLARI", 12, COLOR_GREEN);
+  DrawRoundedPanel((Rectangle){(float)rx, (float)ry, (float)rw, (float)rh},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
 
   char sc[32];
   snprintf(sc, sizeof(sc), "Oturum #%d", g_scan.scan_count);
-  int scw = ui_text_w(sc, 9);
-  DrawTextC(sc, rx + rw - scw - 14, ry + 12, 9, COLOR_TEXT_DIM);
+  int sc_x = rx + rw - ui_text_w(sc, 7) - 12;
+  DrawTextC(sc, sc_x, ry + 10, 7, COLOR_TEXT_DIM);
 
-  /* Terminal gorunumu: basligin altinda terminal zemini */
-  DrawRectangle(rx + 10, ry + 32, rw - 20, rh - 42, COLOR_TERMINAL_BG);
-  DrawRectangleLinesEx((Rectangle){rx + 10, ry + 32, rw - 20, rh - 42}, 1,
-                       ui_alpha(COLOR_BORDER, 120));
+  int cx = rx + 10;
+  DrawRectangle(cx, ry + 10, 3, 9, COLOR_ACCENT2);
+  DrawTextC("TARAMA KAYITLARI", cx + 9, ry + 9, 9, COLOR_TEXT);
+  int sub_x = cx + 9 + ui_text_w("TARAMA KAYITLARI", 9) + 12;
+  int sub_max = sc_x - 10 - sub_x;
+  if (sub_max > 40)
+    ui_clip_text(sub_x, ry + 10, 7, COLOR_TEXT_DIM, sub_max,
+                 "scanner.log  ·  en yeni üstte");
 
-  /* Terminal usti cubugu */
-  DrawRectangle(rx + 10, ry + 32, rw - 20, 16, COLOR_TERMINAL_BG);
-  DrawCircle(rx + 21, ry + 40, 3, COLOR_RED);
-  DrawCircle(rx + 30, ry + 40, 3, COLOR_AMBER);
-  DrawCircle(rx + 39, ry + 40, 3, COLOR_GREEN);
-  DrawTextC("scanner.log", rx + 50, ry + 35, 8, COLOR_TEXT_DIM);
+  Rectangle lr = {(float)(rx + 10), (float)(ry + 26), (float)(rw - 20),
+                  (float)(rh - 34)};
+  if (lr.height < 24.0f) return;
 
-  BeginScissorModeScaled(rx + 12, ry + 50, rw - 24, rh - 62);
-  int log_y = ry + 52;
-  for (int i = 0; i < g_scanlog.count; i++) {
-    int idx =
-        (g_scanlog.write_idx - g_scanlog.count + i + MAX_SCAN_LOG_LINES * 2) %
-        MAX_SCAN_LOG_LINES;
-    if (idx < 0 || idx >= MAX_SCAN_LOG_LINES)
-      continue;
-    const char *ln = g_scanlog.lines[idx];
-    Color lc = str_contains(ln, "hata")   ? COLOR_RED
-               : str_contains(ln, "bulundu") ? COLOR_GREEN
-                                             : (Color){120, 200, 160, 255};
-    char lbuf[268];
-    snprintf(lbuf, sizeof(lbuf), "> %s", ln);
-    DrawTextC(lbuf, rx + 14, log_y + i * 14, 10, lc);
+  DrawRectangleRounded(lr, 0.025f, 4, COLOR_TERMINAL_BG);
+  DrawRectangleRoundedLinesEx(lr, 0.025f, 4, 1.0f, ui_alpha(COLOR_BORDER, 90));
+
+  int line_h = 13;
+  int total = g_scanlog.count;
+  float content_h = (float)(total * line_h + 8);
+  float max_sc = content_h - lr.height;
+  if (max_sc < 0) max_sc = 0;
+  if (g_scroll_scanlog > max_sc) g_scroll_scanlog = max_sc;
+  if (g_scroll_scanlog < 0) g_scroll_scanlog = 0;
+
+  if (CheckCollisionPointRec(GetMousePosition(), lr) && max_sc > 0) {
+    g_scroll_scanlog -= GetMouseWheelMove() * 32.0f;
+    if (g_scroll_scanlog < 0) g_scroll_scanlog = 0;
+    if (g_scroll_scanlog > max_sc) g_scroll_scanlog = max_sc;
+  }
+
+  BeginScissorModeScaled((int)lr.x + 2, (int)lr.y + 2, (int)lr.width - 10,
+                         (int)lr.height - 4);
+  if (total == 0) {
+    DrawTextC("Otonom ağ taraması bekleniyor...", (int)lr.x + 8, (int)lr.y + 8,
+              8, COLOR_TEXT_DIM);
+  } else {
+    int maxw = (int)lr.width - 18;
+    for (int i = 0; i < total; i++) {
+      int ly = (int)lr.y + 5 + i * line_h - (int)g_scroll_scanlog;
+      if (ly + line_h < (int)lr.y || ly > (int)(lr.y + lr.height)) continue;
+      /* En yeni kayit en ustte */
+      int rev = total - 1 - i;
+      int idx =
+          (g_scanlog.write_idx - total + rev + MAX_SCAN_LOG_LINES * 2) %
+          MAX_SCAN_LOG_LINES;
+      if (idx < 0 || idx >= MAX_SCAN_LOG_LINES) continue;
+      const char *ln = g_scanlog.lines[idx];
+      Color lc = COLOR_TEXT_SEC;
+      if (str_contains(ln, "hata") || str_contains(ln, "HATA") ||
+          str_contains(ln, "basarisiz"))
+        lc = COLOR_RED;
+      else if (str_contains(ln, "bulundu") || str_contains(ln, "tamamlandi") ||
+               str_contains(ln, "tamam"))
+        lc = COLOR_GREEN;
+      else if (str_contains(ln, "baslatiliyor") || str_contains(ln, "tarama"))
+        lc = COLOR_ACCENT2;
+
+      ui_clip_text((int)lr.x + 8, ly, 8, lc, maxw, ln);
+    }
   }
   EndScissorMode();
+
+  if (max_sc > 0)
+    draw_custom_scrollbar(lr.x + lr.width - 6, lr.y + 2, 5.0f, lr.height - 4,
+                          content_h, &g_scroll_scanlog);
 }
 
-/* Sag panel: Secili cihaz bilgisi */
+/* Alt sag ust kart: Secili cihaz detayi (kompakt 2-sutunlu taktik kart) */
 static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
-  DrawRoundedPanel((Rectangle){rx, ry, rw, rh}, COLOR_PANEL,
-                   ui_alpha(COLOR_BORDER, 140));
+  DrawRoundedPanel((Rectangle){(float)rx, (float)ry, (float)rw, (float)rh},
+                   COLOR_SURFACE, ui_alpha(COLOR_ACCENT, 115));
 
-  /* Baslik */
-  char tbuf[128];
-  snprintf(tbuf, sizeof(tbuf), "CİHAZ DETAYI");
-  draw_panel_title(rx + 12, ry + 10, tbuf, 12, COLOR_CYAN);
-  DrawTextC(g_selected_device_ip, rx + 110, ry + 11, 10, COLOR_TEXT_SEC);
+  int cx = rx + 10;
+  int cw = rw - 20;
 
-  /* Kapat (X) butonu */
-  Rectangle xbtn = {rx + rw - 28, ry + 6, 20, 20};
-  int xhov = CheckCollisionPointRec(GetMousePosition(), xbtn);
-  if (xhov)
-    DrawRectangleRounded(xbtn, 0.3f, 4, (Color){255, 255, 255, 14});
-  DrawTextC("X", rx + rw - 22, ry + 9, 12, xhov ? COLOR_RED : COLOR_TEXT_DIM);
-  if (xhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+  Rectangle xbtn = {(float)(rx + rw - 28), (float)(ry + 6), 18.0f, 18.0f};
+  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8)) {
     g_selected_device_ip[0] = '\0';
     return;
   }
 
-  DrawRectangle(rx + 10, ry + 30, rw - 20, 1, ui_alpha(COLOR_BORDER, 160));
+  /* Baslik + secili IP + rozetler */
+  DrawRectangle(cx, ry + 10, 3, 9, COLOR_ACCENT);
+  DrawTextC("CİHAZ DETAYI", cx + 9, ry + 9, 9, COLOR_TEXT);
+  int bx = cx + 9 + ui_text_w("CİHAZ DETAYI", 9) + 10;
+  int ip_lim = (int)xbtn.x - 10 - bx;
+  if (ip_lim > 40) {
+    ui_clip_text(bx, ry + 8, 10, COLOR_ACCENT2, ip_lim, g_selected_device_ip);
+    int ipw = ui_text_w(g_selected_device_ip, 10);
+    if (ipw > ip_lim) ipw = ip_lim;
+    bx += ipw + 10;
+  }
 
   /* Cihaz bilgilerini bul */
   Device *dev = NULL;
@@ -746,151 +951,109 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
     }
   }
 
-  int cy = ry + 44;
+  int is_gw    = dev && (strcmp(dev->ip, g_scan.gateway_ip) == 0);
+  int is_local = dev && (strcmp(dev->ip, g_scan.local_ip) == 0);
+  int mon_in   = dev && mon_list_has(dev->ip);
+  int blk_act  = dev && arp_block_is_blocked(dev->ip);
+
   if (dev) {
-    /* Kimlik ozet karti */
-    DrawRoundedPanel((Rectangle){rx + 12, cy, rw - 24, 64}, COLOR_SURFACE,
-                     ui_alpha(COLOR_BORDER, 120));
-    draw_shield_icon(rx + 38, cy + 32, 22, ui_alpha(COLOR_CYAN, 26),
-                     COLOR_CYAN);
-
-    int is_gw = (strcmp(dev->ip, g_scan.gateway_ip) == 0);
-    int is_local = (strcmp(dev->ip, g_scan.local_ip) == 0);
-    Color rolec = is_gw ? COLOR_AMBER : (is_local ? COLOR_GREEN : COLOR_TEXT_SEC);
-    const char *role = is_gw ? "AĞ GEÇİDİ (ROUTER)"
-                       : (is_local ? "BU CİHAZ (YEREL)" : "AĞ İSTEMCİSİ");
-    DrawTextC(role, rx + 58, cy + 10, 10, rolec);
-    DrawTextC(dev->ip, rx + 58, cy + 26, 17, COLOR_TEXT);
-    DrawTextC(dev->mac, rx + 58, cy + 46, 9, COLOR_TEXT_DIM);
-    cy += 76;
-
-    /* Ozellikler tablosu */
-    DrawTextC("ÖZELLİKLER", rx + 16, cy, 9, COLOR_TEXT_DIM);
-    cy += 18;
-
-    typedef struct { const char *label; const char *value; Color c; } DvRow;
-    DvRow rows[10];
-    int rc = 0;
-
-    rows[rc++] = (DvRow){"IP Adresi", dev->ip[0] ? dev->ip : "-", COLOR_TEXT};
-    rows[rc++] = (DvRow){"MAC Adresi", dev->mac[0] ? dev->mac : "-", COLOR_TEXT};
-    if (dev->hostname[0])
-      rows[rc++] = (DvRow){"Hostname", dev->hostname, COLOR_TEXT};
-    if (dev->vendor[0])
-      rows[rc++] = (DvRow){"Üretici", dev->vendor, COLOR_CYAN};
-
-    char last_seen[64] = "-";
-    if (dev->last_seen > 0) {
-      struct tm tmv;
-      time_t lt = dev->last_seen;
-      localtime_r(&lt, &tmv);
-      strftime(last_seen, sizeof(last_seen), "%H:%M:%S", &tmv);
-    }
-    char tmpbuf[160];
-    snprintf(tmpbuf, sizeof(tmpbuf), "Son görülme: %s", last_seen);
-    rows[rc++] = (DvRow){"Durum", tmpbuf, COLOR_GREEN};
-
-    for (int i = 0; i < rc; i++) {
-      DrawTextC(rows[i].label, rx + 18, cy, 10, COLOR_TEXT_DIM);
-      /* Deger sutunu, uzun degerler kisaltilir */
-      char vbuf[200];
-      strncpy(vbuf, rows[i].value, sizeof(vbuf) - 1);
-      vbuf[sizeof(vbuf) - 1] = '\0';
-      int maxw = rw - 180;
-      if (maxw > 10) {
-        int vw = ui_text_w(vbuf, 10);
-        while (vw > maxw && strlen(vbuf) > 2) {
-          size_t n = strlen(vbuf) - 1;
-          vbuf[n] = '\0';
-          while (n > 0 && (((unsigned char)vbuf[n - 1]) & 0xC0) == 0x80)
-            vbuf[--n] = '\0';
-          vw = ui_text_w(vbuf, 10);
-        }
-      }
-      DrawTextC(vbuf, rx + 160, cy, 10, rows[i].c);
-      cy += 17;
-    }
-    cy += 6;
-
-    /* Guvenlik bayraklari */
-    DrawRectangle(rx + 10, cy, rw - 20, 1, ui_alpha(COLOR_BORDER, 120));
-    cy += 12;
-    DrawTextC("GÜVENLİK BAYRAKLARI", rx + 16, cy, 9, COLOR_TEXT_DIM);
-    cy += 20;
-
-    int fx = rx + 16;
-    if (is_gw) {
-      draw_badge(fx, cy, "Ağ geçidi", 8, COLOR_AMBER);
-      fx += ui_text_w("Ağ geçidi", 8) + 22;
-    }
-    if (is_local) {
-      draw_badge(fx, cy, "Yerel cihaz", 8, COLOR_GREEN);
-      fx += ui_text_w("Yerel cihaz", 8) + 22;
-    }
-    cy += 26;
-
-    /* --- Izleme Listesi (paket izleme kapsami) --- */
-    DrawRectangle(rx + 10, cy, rw - 20, 1, ui_alpha(COLOR_BORDER, 120));
-    cy += 12;
-    DrawTextC("İZLEME LİSTESİ", rx + 16, cy, 9, COLOR_TEXT_DIM);
-    cy += 20;
-    int mon_in = mon_list_has(dev->ip);
-    Rectangle monb = {rx + 16, cy, 200, 26};
-    const char *mlab = mon_in ? "Listeden Çıkar" : "İzleme Listesine Ekle";
-    int mnhov = CheckCollisionPointRec(GetMousePosition(), monb);
-    Color mncol = mon_in ? COLOR_RED : COLOR_GREEN;
-    DrawRectangleRounded(monb, 0.3f, 6, ui_alpha(mncol, mnhov ? 100 : 55));
-    DrawRectangleRoundedLinesEx(monb, 0.3f, 6, 1.0f, ui_alpha(mncol, 200));
-    DrawTextC(mlab, rx + 16 + (200 - ui_text_w(mlab, 10)) / 2, cy + 8, 10,
-              COLOR_TEXT);
-    if (mnhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      mon_list_toggle(dev->ip);
-    }
-    DrawTextC(mon_in ? "Paket izleme, ARP spoof ve IDS uyarıları bu cihaz için AÇIK."
-                     : "Listede değil: bu cihaz için paket izleme/uyarı gösterilmez.",
-              rx + 16, cy + 31, 8, COLOR_TEXT_DIM);
-
-    cy += 47;
-
-    /* --- Agdan Kes (ARP black-hole) --- */
-    DrawRectangle(rx + 10, cy, rw - 20, 1, ui_alpha(COLOR_BORDER, 120));
-    cy += 12;
-    DrawTextC("AĞDAN KESME", rx + 16, cy, 9, COLOR_TEXT_DIM);
-    cy += 20;
-
-    int blk_act = arp_block_is_blocked(dev->ip);
-    int blk_off = !g_arp_block.engine_ok || is_gw || is_local;
-    Rectangle abtn = {rx + 16, cy, 200, 26};
-    const char *alab = blk_act ? "Ağı Geri Ver" : "Ağdan Kes";
-    if (!blk_off) {
-      int abhov = CheckCollisionPointRec(GetMousePosition(), abtn);
-      Color abcol = blk_act ? COLOR_GREEN : COLOR_RED;
-      DrawRectangleRounded(abtn, 0.3f, 6, ui_alpha(abcol, abhov ? 100 : 55));
-      DrawRectangleRoundedLinesEx(abtn, 0.3f, 6, 1.0f, ui_alpha(abcol, 200));
-      DrawTextC(alab, rx + 16 + (200 - ui_text_w(alab, 10)) / 2, cy + 8, 10,
-                COLOR_TEXT);
-      if (abhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        arp_block_set(dev->ip, dev->mac, blk_act ? 0 : 1);
-        arp_block_get_snapshot(&g_arp_block);
-      }
-    } else {
-      DrawRectangleRounded(abtn, 0.3f, 6, (Color){255, 255, 255, 10});
-      DrawRectangleRoundedLinesEx(abtn, 0.3f, 6, 1.0f,
-                                  ui_alpha(COLOR_TEXT_DIM, 60));
-      DrawTextC(alab, rx + 16 + (200 - ui_text_w(alab, 10)) / 2, cy + 8, 10,
-                ui_alpha(COLOR_TEXT_DIM, 130));
-    }
-    const char *ahint;
-    if (is_gw || is_local)
-      ahint = "Ağ geçidi ve bu cihaz engellenemez.";
-    else if (!g_arp_block.engine_ok)
-      ahint = "ARP motoru kapalı (root/cap_net_raw gerekli).";
-    else if (blk_act)
-      ahint = "Cihaz ağdan kesildi. Geri vermek için butona basın.";
-    else
-      ahint = "Cihazın ağ erişimini anında keser (ARP black-hole).";
-    DrawTextC(ahint, rx + 16, cy + 31, 8, COLOR_TEXT_DIM);
-  } else {
-    DrawTextC("Cihaz bilgisi bulunamadı.", rx + 16, cy, 11, COLOR_TEXT_DIM);
+    int badge_lim = (int)xbtn.x - 8;
+    const char *role = is_gw ? "AĞ GEÇİDİ"
+                             : (is_local ? "BU CİHAZ" : "AĞ İSTEMCİSİ");
+    Color rolec = is_gw ? COLOR_ACCENT2 : (is_local ? COLOR_GREEN : COLOR_TEXT_SEC);
+    if (bx + ui_text_w(role, 7) + 12 <= badge_lim)
+      bx += ui_pill_badge(bx, ry + 7, role, 7, rolec) + 5;
+    if (mon_in && bx + ui_text_w("İZLENİYOR", 7) + 12 <= badge_lim)
+      bx += ui_pill_badge(bx, ry + 7, "İZLENİYOR", 7, COLOR_GREEN) + 5;
+    if (blk_act && bx + ui_text_w("AĞDAN KESİLDİ", 7) + 12 <= badge_lim)
+      ui_pill_badge(bx, ry + 7, "AĞDAN KESİLDİ", 7, COLOR_RED);
   }
+
+  DrawRectangle(rx + 6, ry + 28, rw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+
+  if (!dev) {
+    DrawTextC("Cihaz bilgisi bulunamadı.", cx, ry + 38, 9, COLOR_TEXT_DIM);
+    return;
+  }
+
+  /* 2-sutunlu kompakt ozellik izgarasi */
+  char last_seen[32] = "-";
+  if (dev->last_seen > 0) {
+    struct tm tmv;
+    time_t lt = dev->last_seen;
+    localtime_r(&lt, &tmv);
+    strftime(last_seen, sizeof(last_seen), "%H:%M:%S", &tmv);
+  }
+
+  int col_gap = 16;
+  int col_w   = (cw - col_gap) / 2;
+  int c1x     = cx;
+  int c2x     = cx + col_w + col_gap;
+  int lbl_w   = 74;
+  int gy      = ry + 35;
+
+  struct {
+    const char *l1; const char *v1; Color c1;
+    const char *l2; const char *v2; Color c2;
+  } grid[3] = {
+    { "IP ADRESİ",   dev->ip[0] ? dev->ip : "-", COLOR_TEXT,
+      "HOSTNAME",    dev->hostname[0] ? dev->hostname : "-",
+      dev->hostname[0] ? COLOR_TEXT : COLOR_TEXT_DIM },
+    { "MAC ADRESİ",  dev->mac[0] ? dev->mac : "-", COLOR_TEXT_SEC,
+      "ÜRETİCİ",     dev->vendor[0] ? dev->vendor : "-",
+      dev->vendor[0] ? COLOR_SOFT_ORANGE : COLOR_TEXT_DIM },
+    { "SON GÖRÜLME", last_seen, COLOR_GREEN,
+      "KAPSAM",      mon_in ? "İzleme listesinde" : "Kapsam dışı",
+      mon_in ? COLOR_GREEN : COLOR_TEXT_DIM },
+  };
+
+  int row_step = (rh < 118) ? 14 : 17;
+  for (int i = 0; i < 3; i++) {
+    int yrow = gy + i * row_step;
+    DrawTextC(grid[i].l1, c1x, yrow + 1, 7, COLOR_TEXT_DIM);
+    ui_clip_text(c1x + lbl_w, yrow, 9, grid[i].c1, col_w - lbl_w, grid[i].v1);
+
+    DrawTextC(grid[i].l2, c2x, yrow + 1, 7, COLOR_TEXT_DIM);
+    ui_clip_text(c2x + lbl_w, yrow, 9, grid[i].c2, col_w - lbl_w, grid[i].v2);
+  }
+
+  /* Alt aksiyon seridi */
+  int div_y = ry + rh - 34;
+  DrawRectangle(rx + 6, div_y, rw - 12, 1, ui_alpha(COLOR_BORDER, 80));
+
+  int ay = div_y + 6;
+  const char *mlab = mon_in ? "LİSTEDEN ÇIKAR" : "İZLEME LİSTESİNE EKLE";
+  int mw = ui_text_w(mlab, 8) + 24;
+  if (mw < 130) mw = 130;
+  Rectangle monb = {(float)cx, (float)ay, (float)mw, 22.0f};
+  if (ui_action_btn(monb, mlab, mon_in ? COLOR_RED : COLOR_GREEN, 1, 8)) {
+    mon_list_toggle(dev->ip);
+  }
+
+  int blk_off = !g_arp_block.engine_ok || is_gw || is_local;
+  const char *alab = blk_act ? "AĞI GERİ VER" : "AĞDAN KES";
+  int aw = ui_text_w(alab, 8) + 24;
+  if (aw < 96) aw = 96;
+  Rectangle abtn = {monb.x + monb.width + 8.0f, (float)ay, (float)aw, 22.0f};
+  if (ui_action_btn(abtn, alab, blk_act ? COLOR_ACCENT2 : COLOR_RED, !blk_off,
+                    8)) {
+    arp_block_set(dev->ip, dev->mac, blk_act ? 0 : 1);
+    arp_block_get_snapshot(&g_arp_block);
+  }
+
+  const char *hint;
+  if (is_gw || is_local)
+    hint = "Ağ geçidi ve bu cihaz engellenemez.";
+  else if (!g_arp_block.engine_ok)
+    hint = "ARP motoru kapalı (root / cap_net_raw gerekli).";
+  else if (blk_act)
+    hint = "Cihaz ARP black-hole ile ağdan kesildi.";
+  else if (mon_in)
+    hint = "Paket izleme, ARP spoof ve IDS uyarıları açık.";
+  else
+    hint = "İzleme veya ağdan kesme için aksiyon seçin.";
+
+  int hx = (int)(abtn.x + abtn.width) + 12;
+  int hmax = (rx + rw - 10) - hx;
+  if (hmax > 80) ui_clip_text(hx, ay + 7, 7, COLOR_TEXT_DIM, hmax, hint);
 }

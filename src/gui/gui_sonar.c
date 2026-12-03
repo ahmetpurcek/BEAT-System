@@ -658,13 +658,13 @@ static void ps_draw_left(int x, int y, int w, int h) {
     const char *p4 = "Tümü";
 
     if (ps_chip((Rectangle){(float)cx, (float)cy, (float)bw, 18}, p1,
-                g_ps_port_mode == PS_UI_TOP, COLOR_ACCENT, 1)) {
+                g_ps_port_mode == PS_UI_TOP, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_TOP;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
         ps_resolve_spec();
     }
     if (ps_chip((Rectangle){(float)(cx + bw + 4), (float)cy, (float)bw, 18}, p2,
-                g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 1, COLOR_ACCENT, 1)) {
+                g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 1, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 1;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
         snprintf(g_ps_range_a, sizeof(g_ps_range_a), "1");
@@ -674,7 +674,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     /* ÖZEL: diğer butonlar gibi yalnızca tıklanınca açılır. Port kutusu
      * sadece bu moddayken görünür; tıklama kutuyu odaklar. */
     if (ps_chip((Rectangle){(float)(cx + 2 * (bw + 4)), (float)cy, (float)bw, 18},
-                "ÖZEL", g_ps_port_mode == PS_UI_LIST, COLOR_ACCENT, 1)) {
+                "ÖZEL", g_ps_port_mode == PS_UI_LIST, COLOR_ACCENT2, 1)) {
         if (g_ps_port_mode != PS_UI_LIST) {
             g_ps_port_mode = PS_UI_LIST;
             g_ps_edit_field = 4;   /* kutu açılır ve odaklanır */
@@ -682,7 +682,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
         ps_resolve_spec();
     }
     if (ps_chip((Rectangle){(float)(cx + 3 * (bw + 4)), (float)cy, (float)bw, 18}, p4,
-                g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 3, COLOR_ACCENT, 1)) {
+                g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 3, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 3;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
         snprintf(g_ps_range_a, sizeof(g_ps_range_a), "1");
@@ -719,7 +719,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
         Rectangle orow = {(float)cx, (float)cy, (float)cw, 20};
         ps_textbox(4, orow, g_ps_list, (int)sizeof(g_ps_list));
         DrawRectangleRoundedLinesEx(orow, 0.12f, 4, 1.4f,
-                                    ui_alpha(COLOR_ACCENT, 220));
+                                    ui_alpha(COLOR_ACCENT2, 220));
         if (!g_ps_list[0] && g_ps_edit_field != 4)
             DrawTextC("ör. 80   443   5984   (boşluk ya da virgül)",
                       cx + 6, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
@@ -821,10 +821,10 @@ static void ps_draw_left(int x, int y, int w, int h) {
     if (mpw < 90) mpw = 90;
     if (mqw < 104) mqw = 104;
     if (ps_chip((Rectangle){(float)cx, (float)mode_y, (float)mpw, 20},
-                "PARALEL", g_ps_mode == PS_MODE_PARALLEL, COLOR_CYAN, 1))
+                "PARALEL", g_ps_mode == PS_MODE_PARALLEL, COLOR_ACCENT2, 1))
         g_ps_mode = PS_MODE_PARALLEL;
     if (ps_chip((Rectangle){(float)(cx + mpw + 6), (float)mode_y, (float)mqw, 20},
-                "SIRALI KUYRUK", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_CYAN, 1))
+                "SIRALI KUYRUK", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_ACCENT2, 1))
         g_ps_mode = PS_MODE_SEQUENTIAL;
 
     DrawRectangle((float)cx, (float)div_y, (float)cw, 1,
@@ -875,7 +875,7 @@ static Color ps_status_color(PortStatus s) {
     case PORT_OPEN:          return COLOR_GREEN;
     case PORT_CLOSED:        return COLOR_TEXT_DIM;
     case PORT_FILTERED:      return COLOR_AMBER;
-    case PORT_OPEN_FILTERED: return COLOR_CYAN;
+    case PORT_OPEN_FILTERED: return COLOR_SOFT_ORANGE;
     case PORT_UNFILTERED:    return COLOR_ACCENT2;
     default:                 return COLOR_TEXT_DIM;
     }
@@ -1136,7 +1136,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
         else if (p->version_confidence >= 70) vc = COLOR_TEXT_SEC;
         else if (p->version_confidence > 0)   vc = COLOR_AMBER;
         if (p->is_ssl)
-            DrawCircle(x + 110, ry + 9, 3, COLOR_CYAN);   /* TLS işareti */
+            DrawCircle(x + 110, ry + 9, 3, COLOR_SOFT_ORANGE); /* TLS işareti */
         ps_text_clip(x + 116, ry + 5, 7, vc, 172, ver);
 
         Color sc = ps_status_color(p->status);
@@ -1197,7 +1197,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     int cbx = (int)card.x + 8 + ui_text_w(l1, 8) + 10;
     int cb_lim = (int)(card.x + card.width) - 8;
     if (selp->is_ssl && cbx + ui_text_w("TLS", 7) + 10 <= cb_lim)
-        ps_badge(&cbx, (int)card.y + 4, "TLS", COLOR_CYAN);
+        ps_badge(&cbx, (int)card.y + 4, "TLS", COLOR_SOFT_ORANGE);
     if (selp->is_auth_required && cbx + ui_text_w("AUTH", 7) + 10 <= cb_lim)
         ps_badge(&cbx, (int)card.y + 4, "AUTH", COLOR_AMBER);
     if (selp->version_confidence > 0) {

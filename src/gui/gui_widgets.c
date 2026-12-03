@@ -261,6 +261,102 @@ void draw_badge(int x, int y, const char *text, int size, Color color) {
   DrawTextC(text, x + 6, y + 3, size, color);
 }
 
+/* UTF-8 guvenli piksel genisligine gore kirpma ("..." ile) */
+void ui_clip_text(int x, int y, int size, Color col, int maxw, const char *s) {
+  if (!s || !*s || maxw <= 0) return;
+  char buf[320];
+  size_t n = strlen(s);
+  if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+  memcpy(buf, s, n);
+  buf[n] = '\0';
+
+  if (ui_text_w(buf, size) <= maxw) {
+    DrawTextC(buf, x, y, size, col);
+    return;
+  }
+  int dots = ui_text_w("...", size);
+  while (n > 0 && ui_text_w(buf, size) > maxw - dots) {
+    n--;
+    while (n > 0 && (((unsigned char)buf[n]) & 0xC0) == 0x80) n--;
+    buf[n] = '\0';
+  }
+  if (n > 0) snprintf(buf + n, sizeof(buf) - n, "...");
+  else       snprintf(buf, sizeof(buf), "...");
+  DrawTextC(buf, x, y, size, col);
+}
+
+/* Sonar/Audit uyumlu bolum basligi: 3px sol cizgi + 9px baslik + sagda ipucu */
+void ui_section_header(int x, int y, int w, const char *title, Color bar_col,
+                       const char *hint, Color hint_col) {
+  DrawRectangle(x, y + 1, 3, 9, bar_col);
+  DrawTextC(title, x + 9, y, 9, COLOR_TEXT);
+  if (hint && hint[0]) {
+    int hw = ui_text_w(hint, 7);
+    int max_x = x + 9 + ui_text_w(title, 9) + 8;
+    int hx = x + w - hw;
+    if (hx >= max_x) DrawTextC(hint, hx, y + 1, 7, hint_col);
+  }
+}
+
+/* Sonar/Audit uyumlu aksiyon butonu (dusuk dolgulu, keskin kenarlikli) */
+int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
+                  int font_sz) {
+  int hov = enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  DrawRectangleRounded(r, 0.28f, 5,
+                       enabled ? ui_alpha(accent, hov ? 66 : 28)
+                               : (Color){22, 22, 24, 180});
+  DrawRectangleRoundedLinesEx(r, 0.28f, 5, 1.0f,
+                              enabled ? ui_alpha(accent, hov ? 225 : 155)
+                                      : (Color){72, 66, 62, 110});
+  Color tc = enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
+                     : ui_alpha(COLOR_TEXT_DIM, 130);
+  int maxw = (int)r.width - 6;
+  int tw = ui_text_w(label, font_sz);
+  int ty = (int)(r.y + (r.height - font_sz) * 0.5f);
+  if (maxw > 0 && tw > maxw) {
+    ui_clip_text((int)r.x + 3, ty, font_sz, tc, maxw, label);
+  } else {
+    DrawTextC(label, (int)(r.x + (r.width - tw) * 0.5f), ty, font_sz, tc);
+  }
+  return enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Sonar/Audit uyumlu ac/kapa secim cipi (aktifken renkli, pasifken notr) */
+int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
+                   int enabled, int font_sz) {
+  int hov = enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  Color bg = active ? ui_alpha(col, hov ? 78 : 56)
+                    : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
+  Color bd = active ? ui_alpha(col, 220) : ui_alpha(COLOR_BORDER, 150);
+  Color tx = active ? col
+                    : (enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
+                               : ui_alpha(COLOR_TEXT_DIM, 120));
+  DrawRectangleRounded(r, 0.28f, 5, bg);
+  DrawRectangleRoundedLinesEx(r, 0.28f, 5, 1.0f, bd);
+  int maxw = (int)r.width - 6;
+  int tw = ui_text_w(label, font_sz);
+  int ty = (int)(r.y + (r.height - font_sz) * 0.5f);
+  if (maxw > 0 && tw > maxw) {
+    ui_clip_text((int)r.x + 3, ty, font_sz, tx, maxw, label);
+  } else {
+    DrawTextC(label, (int)(r.x + (r.width - tw) * 0.5f), ty, font_sz, tx);
+  }
+  return enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Kompakt Sonar rozeti: cizilen genisligi doner (yan yana dizilim icin) */
+int ui_pill_badge(int x, int y, const char *text, int size, Color c) {
+  int w = ui_text_w(text, size) + 10;
+  int h = size + 5;
+  DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)w, (float)h},
+                       0.5f, 4, ui_alpha(c, 30));
+  DrawRectangleRoundedLinesEx(
+      (Rectangle){(float)x, (float)y, (float)w, (float)h}, 0.5f, 4, 1.0f,
+      ui_alpha(c, 130));
+  DrawTextC(text, x + 5, y + 2, size, c);
+  return w;
+}
+
 /* Ortak alt-sekme cubugu — ust HUD paneliyle birebir ayni tasarim:
  * ust barin altindaki 1px ayirici cizgiden sonra koyu serit, ortalanmis
  * kutusuz sekmeler ve aktif sekmede yazinin altinda net renkli cizgi.

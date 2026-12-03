@@ -33,7 +33,6 @@
 #define COLOR_GREEN         (Color){  38, 214, 126, 255 }  /* canli yesil */
 #define COLOR_AMBER         (Color){ 250, 170,  34, 255 }
 #define COLOR_RED           (Color){ 245,  72,  68, 255 }
-#define COLOR_RED_MON       (Color){ 255,  90, 120, 255 }  /* izleme: pembemsi, onemli kirmizi */
 
 
 /* Onem derecesi (kucuk rozetler, ayirt edilebilir):
@@ -41,7 +40,6 @@
 #define COLOR_ORANGE        (Color){ 255, 132,  44, 255 }
 #define COLOR_SOFT_ORANGE   (Color){ 248, 150,  74, 255 }  /* yumusak turuncu (TLS, ikincil vurgu) */
 #define COLOR_YELLOW        (Color){ 252, 216,  58, 255 }
-#define COLOR_CYAN          (Color){  62, 214, 242, 255 }  /* canli cyan (TCP) */
 
 /* Metin */
 #define COLOR_TEXT          (Color){ 236, 232, 226, 255 }

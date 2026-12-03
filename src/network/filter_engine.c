@@ -23,14 +23,24 @@ typedef enum {
     FX_F_TCP_PORT, FX_F_TCP_SPORT, FX_F_TCP_DPORT,
     FX_F_UDP_PORT, FX_F_UDP_SPORT, FX_F_UDP_DPORT,
     FX_F_PROTO, FX_F_INFO,
+    FX_F_LEN,
+    FX_F_DOMAIN, FX_F_SNI, FX_F_HTTP_HOST, FX_F_DNS_QRY,
+    FX_F_TCP_FLAGS,
+    FX_F_TCP_F_FIN, FX_F_TCP_F_SYN, FX_F_TCP_F_RST,
+    FX_F_TCP_F_PSH, FX_F_TCP_F_ACK, FX_F_TCP_F_URG,
     FX_F_NONE
 } FxField;
 
-typedef enum { FX_OP_EQ = 0, FX_OP_NEQ, FX_OP_CONTAINS } FxOp;
+typedef enum {
+    FX_OP_EQ = 0, FX_OP_NEQ, FX_OP_CONTAINS,
+    FX_OP_GT, FX_OP_GTE, FX_OP_LT, FX_OP_LTE,
+    FX_OP_EXISTS
+} FxOp;
 
 typedef struct {
     FxField field;                 /* FX_F_NONE => çıplak sözcük */
     FxOp op;
+    int negated;                   /* '!' veya 'not ' öneki */
     char value[FX_MAX_VALUE + 1];  /* küçük harfe çevrilmiş */
 } FxTerm;
 
@@ -96,7 +106,37 @@ static FxField fx_resolve_field(const char *f) {
     if (!strcmp(f, "info") || !strcmp(f, "frame") ||
         !strcmp(f, "frame.info")) return FX_F_INFO;
 
+    if (!strcmp(f, "frame.len") || !strcmp(f, "len") || !strcmp(f, "length"))
+        return FX_F_LEN;
+    if (!strcmp(f, "domain")) return FX_F_DOMAIN;
+    if (!strcmp(f, "sni") || !strcmp(f, "tls.sni")) return FX_F_SNI;
+    if (!strcmp(f, "http.host")) return FX_F_HTTP_HOST;
+    if (!strcmp(f, "dns.qry") || !strcmp(f, "dns.qry.name")) return FX_F_DNS_QRY;
+    if (!strcmp(f, "tcp.flags") || !strcmp(f, "flags")) return FX_F_TCP_FLAGS;
+    if (!strcmp(f, "tcp.flags.fin")) return FX_F_TCP_F_FIN;
+    if (!strcmp(f, "tcp.flags.syn")) return FX_F_TCP_F_SYN;
+    if (!strcmp(f, "tcp.flags.rst")) return FX_F_TCP_F_RST;
+    if (!strcmp(f, "tcp.flags.psh")) return FX_F_TCP_F_PSH;
+    if (!strcmp(f, "tcp.flags.ack")) return FX_F_TCP_F_ACK;
+    if (!strcmp(f, "tcp.flags.urg")) return FX_F_TCP_F_URG;
+
     return FX_F_NONE;
+}
+
+static int fx_field_is_tcp_flag_bit(FxField f) {
+    return f >= FX_F_TCP_F_FIN && f <= FX_F_TCP_F_URG;
+}
+
+static int fx_field_is_numeric(FxField f) {
+    return f == FX_F_LEN;
+}
+
+static int fx_val_is_uint(const char *v) {
+    if (!v[0]) return 0;
+    for (; *v; v++) {
+        if (*v < '0' || *v > '9') return 0;
+    }
+    return 1;
 }
 
 static int fx_field_is_port(FxField f) {
@@ -211,11 +251,38 @@ static int fx_sm(const char *s, const char *v, int contains) {
     return contains ? fx_icontains(s, v) : fx_ieq(s, v);
 }
 
-/* Alan bazlı OLUMLU eşleşme (NEQ burada değil, üstte terslenir). */
-static int fx_field_hit(FxField field, const char *v, const PacketRecord *p,
-                        int contains) {
+static unsigned char fx_tcp_bit_mask(FxField f) {
+    switch (f) {
+        case FX_F_TCP_F_FIN: return 0x01;
+        case FX_F_TCP_F_SYN: return 0x02;
+        case FX_F_TCP_F_RST: return 0x04;
+        case FX_F_TCP_F_PSH: return 0x08;
+        case FX_F_TCP_F_ACK: return 0x10;
+        case FX_F_TCP_F_URG: return 0x20;
+        default:             return 0;
+    }
+}
+
+static int fx_domain_matches(FxField field, const PacketRecord *p,
+                             const char *v, int contains, int exists_only) {
+    if (!p->app_domain[0]) return 0;
+    if (field == FX_F_SNI && p->domain_kind != DOMAIN_KIND_SNI &&
+        p->domain_kind != DOMAIN_KIND_QUIC)
+        return 0;
+    if (field == FX_F_HTTP_HOST && p->domain_kind != DOMAIN_KIND_HTTP)
+        return 0;
+    if (field == FX_F_DNS_QRY && p->domain_kind != DOMAIN_KIND_DNS)
+        return 0;
+    if (exists_only) return 1;
+    return fx_sm(p->app_domain, v, contains);
+}
+
+/* Alan bazlı OLUMLU eşleşme (NEQ ve negated burada değil, üstte terslenir). */
+static int fx_field_hit(FxField field, FxOp op, const char *v,
+                        const PacketRecord *p) {
     int tcp = 0, udp = 0, need_tcp = 0, need_udp = 0;
     int lo, hi, k;
+    int contains = (op == FX_OP_CONTAINS);
     const char *ports[2];
 
     switch (field) {
@@ -229,6 +296,45 @@ static int fx_field_hit(FxField field, const char *v, const PacketRecord *p,
         case FX_F_MAC_DST:  return fx_sm(p->dst_mac, v, contains);
         case FX_F_INFO:     return fx_sm(p->info, v, contains);
         case FX_F_PROTO:    return fx_proto_hit(p, v, contains);
+        case FX_F_LEN: {
+            long want = strtol(v, NULL, 10);
+            if (op == FX_OP_GT)  return p->length > want;
+            if (op == FX_OP_GTE) return p->length >= want;
+            if (op == FX_OP_LT)  return p->length < want;
+            if (op == FX_OP_LTE) return p->length <= want;
+            return p->length == want; /* EQ ve NEQ (ustte terslenir) */
+        }
+        case FX_F_DOMAIN:
+        case FX_F_SNI:
+        case FX_F_HTTP_HOST:
+        case FX_F_DNS_QRY:
+            return fx_domain_matches(field, p, v, contains, op == FX_OP_EXISTS);
+        case FX_F_TCP_FLAGS: {
+            fx_transport(p, &tcp, &udp);
+            if (!tcp) return 0;
+            if (op == FX_OP_EXISTS) return p->tcp_flags != 0;
+            if (fx_icontains(p->flags, v)) return 1;
+            if (fx_ieq(v, "syn")) return (p->tcp_flags & 0x02) != 0;
+            if (fx_ieq(v, "ack")) return (p->tcp_flags & 0x10) != 0;
+            if (fx_ieq(v, "rst")) return (p->tcp_flags & 0x04) != 0;
+            if (fx_ieq(v, "fin")) return (p->tcp_flags & 0x01) != 0;
+            if (fx_ieq(v, "psh")) return (p->tcp_flags & 0x08) != 0;
+            if (fx_ieq(v, "urg")) return (p->tcp_flags & 0x20) != 0;
+            return 0;
+        }
+        case FX_F_TCP_F_FIN:
+        case FX_F_TCP_F_SYN:
+        case FX_F_TCP_F_RST:
+        case FX_F_TCP_F_PSH:
+        case FX_F_TCP_F_ACK:
+        case FX_F_TCP_F_URG: {
+            fx_transport(p, &tcp, &udp);
+            if (!tcp) return 0;
+            int has = (p->tcp_flags & fx_tcp_bit_mask(field)) != 0;
+            if (op == FX_OP_EXISTS) return has;
+            int want = (strcmp(v, "1") == 0 || fx_ieq(v, "true")) ? 1 : 0;
+            return has == want;
+        }
         case FX_F_TCP_PORT:
         case FX_F_TCP_SPORT:
         case FX_F_TCP_DPORT: need_tcp = 1; break;
@@ -273,6 +379,7 @@ static int fx_bare_hit(const PacketRecord *p, const char *v) {
     if (fx_icontains(p->src_ip, v) || fx_icontains(p->dst_ip, v)) return 1;
     if (fx_icontains(p->src_mac, v) || fx_icontains(p->dst_mac, v)) return 1;
     if (fx_icontains(p->src_port, v) || fx_icontains(p->dst_port, v)) return 1;
+    if (fx_icontains(p->app_domain, v)) return 1;
     if (fx_icontains(p->info, v)) return 1;
     for (i = 0; i < p->layer_count && i < MAX_LAYERS; i++)
         if (fx_icontains(p->layers[i].name, v)) return 1;
@@ -342,10 +449,11 @@ static int fx_parse_term(const char *raw, FxTerm *out) {
     char tbuf[FX_MAX_EXPR + 1];
     char valbuf[FX_MAX_VALUE + 1];
     char fname[FX_MAX_FIELD];
-    const char *contains_at = NULL, *eq_at = NULL, *vstart;
-    const char *fend;
+    const char *op_at = NULL, *vstart = NULL;
+    const char *fend = NULL;
     char *p, *r;
-    int inq = 0, q = 0, is_contains = 0, is_neg = 0;
+    int inq = 0, q = 0, negated = 0;
+    FxOp op = FX_OP_EQ;
     size_t tl, flen, vlen;
     FxField fld;
 
@@ -358,29 +466,46 @@ static int fx_parse_term(const char *raw, FxTerm *out) {
     p = (char *)fx_skip_sp(tbuf);
     if (!*p) return 0;
 
+    /* Terim basi olumsuzlama: '!' veya 'not ' */
+    while (*p == '!' || (strncmp(p, "not ", 4) == 0)) {
+        if (*p == '!') { negated = !negated; p++; }
+        else           { negated = !negated; p += 4; }
+        p = (char *)fx_skip_sp(p);
+    }
+    if (!*p) return 0;
+
     for (r = p; *r; r++) if (*r == '"') q++;
     if (q & 1) return 0;               /* dengesiz tırnak */
 
-    /* Operatörü bul (tırnak içini atla) */
+    /* Operatörü bul (tırnak içini atla, soldan ilk operatör kazanır) */
     for (r = p; *r; r++) {
         if (*r == '"') { inq = !inq; continue; }
         if (inq) continue;
-        if (*r == ' ' && !contains_at && strncmp(r, " contains ", 10) == 0)
-            contains_at = r;
-        if (!eq_at && r[0] == '=' && r[1] == '=') eq_at = r;
-        if (!eq_at && r[0] == '!' && r[1] == '=') eq_at = r;
+        if (*r == ' ' && strncmp(r, " contains ", 10) == 0) {
+            op_at = r; op = FX_OP_CONTAINS; vstart = r + 10; break;
+        }
+        if (r[0] == '=' && r[1] == '=') {
+            op_at = r; op = FX_OP_EQ; vstart = r + 2; break;
+        }
+        if (r[0] == '!' && r[1] == '=') {
+            op_at = r; op = FX_OP_NEQ; vstart = r + 2; break;
+        }
+        if (r[0] == '>' && r[1] == '=') {
+            op_at = r; op = FX_OP_GTE; vstart = r + 2; break;
+        }
+        if (r[0] == '<' && r[1] == '=') {
+            op_at = r; op = FX_OP_LTE; vstart = r + 2; break;
+        }
+        if (r[0] == '>') {
+            op_at = r; op = FX_OP_GT; vstart = r + 1; break;
+        }
+        if (r[0] == '<') {
+            op_at = r; op = FX_OP_LT; vstart = r + 1; break;
+        }
     }
 
-    if (contains_at && (!eq_at || contains_at < eq_at)) {
-        is_contains = 1;
-        fend = contains_at;
-        vstart = contains_at + 10;
-    } else if (eq_at) {
-        is_neg = (eq_at[0] == '!');
-        fend = eq_at;
-        vstart = eq_at + 2;
-    } else {
-        /* Çıplak sözcük: operatör karakteri içeremez */
+    if (!op_at) {
+        /* Çıplak sözcük veya varlık kontrolü (ör. tcp.flags.syn, domain, !arp) */
         for (r = p; *r; r++) {
             char c = *r;
             if (c == '=' || c == '!' || c == '<' || c == '>' ||
@@ -389,13 +514,23 @@ static int fx_parse_term(const char *raw, FxTerm *out) {
                 return 0;
         }
         if (strlen(p) > FX_MAX_VALUE) return 0;
+        fld = fx_resolve_field(p);
+        out->negated = negated;
+        if (fx_field_is_tcp_flag_bit(fld) || fld == FX_F_DOMAIN ||
+            fld == FX_F_SNI || fld == FX_F_HTTP_HOST || fld == FX_F_DNS_QRY) {
+            out->field = fld;
+            out->op = FX_OP_EXISTS;
+            out->value[0] = '\0';
+            return 1;
+        }
         out->field = FX_F_NONE;
         out->op = FX_OP_EQ;
         memcpy(out->value, p, strlen(p) + 1);
         return 1;
     }
 
-    /* Alan adı: [p, fend) */
+    /* Alan adı: [p, op_at) */
+    fend = op_at;
     flen = (size_t)(fend - p);
     while (flen && (p[flen - 1] == ' ' || p[flen - 1] == '\t')) flen--;
     if (flen == 0 || flen >= FX_MAX_FIELD) return 0;
@@ -408,6 +543,11 @@ static int fx_parse_term(const char *raw, FxTerm *out) {
     fname[flen] = '\0';
     fld = fx_resolve_field(fname);
     if (fld == FX_F_NONE) return 0;    /* bilinmeyen alan => geçersiz */
+
+    /* >, >=, <, <= yalnızca sayısal alanlarda geçerli */
+    if ((op == FX_OP_GT || op == FX_OP_GTE || op == FX_OP_LT || op == FX_OP_LTE) &&
+        !fx_field_is_numeric(fld))
+        return 0;
 
     /* Değer */
     vstart = fx_skip_sp(vstart);
@@ -432,12 +572,24 @@ static int fx_parse_term(const char *raw, FxTerm *out) {
     valbuf[vlen] = '\0';
 
     out->field = fld;
-    out->op = is_contains ? FX_OP_CONTAINS : (is_neg ? FX_OP_NEQ : FX_OP_EQ);
+    out->op = op;
+    out->negated = negated;
     memcpy(out->value, valbuf, vlen + 1);
 
     /* Port alanlarında ==/!= sayısal port ister */
     if (out->op != FX_OP_CONTAINS && fx_field_is_port(fld)) {
         if (!fx_val_is_uport(out->value)) return 0;
+    }
+    /* Sayısal alanlarda değer tam sayı olmalıdır */
+    if (fx_field_is_numeric(fld)) {
+        if (out->op == FX_OP_CONTAINS || !fx_val_is_uint(out->value)) return 0;
+    }
+    /* Boolean TCP bayrak bitlerinde 0/1/true/false kabul edilir */
+    if (fx_field_is_tcp_flag_bit(fld)) {
+        if (out->op != FX_OP_EQ && out->op != FX_OP_NEQ) return 0;
+        if (strcmp(out->value, "0") != 0 && strcmp(out->value, "1") != 0 &&
+            !fx_ieq(out->value, "true") && !fx_ieq(out->value, "false"))
+            return 0;
     }
     return 1;
 }
@@ -446,9 +598,13 @@ static int fx_parse_term(const char *raw, FxTerm *out) {
 
 static int fx_term_hit(const FxTerm *t, const PacketRecord *p) {
     int pos;
-    if (t->field == FX_F_NONE) return fx_bare_hit(p, t->value);
-    pos = fx_field_hit(t->field, t->value, p, t->op == FX_OP_CONTAINS);
-    return (t->op == FX_OP_NEQ) ? !pos : pos;
+    if (t->field == FX_F_NONE) {
+        pos = fx_bare_hit(p, t->value);
+    } else {
+        pos = fx_field_hit(t->field, t->op, t->value, p);
+        if (t->op == FX_OP_NEQ) pos = !pos;
+    }
+    return t->negated ? !pos : pos;
 }
 
 static int fx_eval_terms(char **terms, int n, const int *seps,

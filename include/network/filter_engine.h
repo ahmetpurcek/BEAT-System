@@ -6,9 +6,9 @@
  *
  * ===================== Desteklenen Sözdizimi =====================
  *
- *   Mantıksal operatörler:  and / && ,  or / ||   (küçük/büyük harf duyarsız)
- *   Karşılaştırma:          ==   !=   contains
- *   Parantez DESTEKLENMEZ;  "!" (değil) öneki DESTEKLENMEZ.
+ *   Mantıksal operatörler:  and / && ,  or / || ,  ! / not (terim öneki)
+ *   Karşılaştırma:          ==   !=   contains   >   >=   <   <=
+ *   Parantez DESTEKLENMEZ.
  *
  *   Alanlar:
  *     ip / ip.addr            Kaynak veya hedef IP
@@ -20,6 +20,12 @@
  *     port                     Herhangi bir kaynak veya hedef port
  *     proto / protocol         Protokol adı (tcp, udp, http, dns, tls, arp...)
  *     info / frame             Paket özet (info) metni
+ *     frame.len / len / length Paket uzunluğu (bayt; ==, !=, >, >=, <, <=)
+ *     domain                   Herhangi bir uygulama katmanı alan adı (DNS/SNI/HTTP/QUIC)
+ *     sni / tls.sni            TLS / QUIC SNI alan adı
+ *     http.host / dns.qry      HTTP Host / DNS sorgu alan adı
+ *     tcp.flags / flags        TCP bayrak metni (ör. tcp.flags contains syn)
+ *     tcp.flags.syn/.ack/.rst/.fin/.psh/.urg  (çıplak veya == 1 / == 0)
  *
  *   contains değeri boşluk içerebilir; çift tırnakla yazılabilir:
  *     info contains "GET /"    info contains GET /

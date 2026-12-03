@@ -202,17 +202,18 @@ Color cve_severity_color(const char *sev) {
   return COLOR_GREEN;
 }
 
-/* Protokol -> satir rengi (paket listesi) */
+/* Protokol -> satir rengi (paket listesi — Ashwire paleti, cyan yok) */
 Color proto_color(const char *proto) {
   if (!proto) return COLOR_TEXT;
-  if (strcmp(proto, "TCP") == 0) return COLOR_CYAN;
+  if (strcmp(proto, "TCP") == 0) return COLOR_SOFT_ORANGE;
   if (strcmp(proto, "UDP") == 0) return COLOR_ACCENT2;
   if (strcmp(proto, "DNS") == 0 || strcmp(proto, "HTTP") == 0 ||
-      strcmp(proto, "TLS") == 0 || strcmp(proto, "DHCP") == 0)
+      strcmp(proto, "TLS") == 0 || strcmp(proto, "DHCP") == 0 ||
+      strcmp(proto, "QUIC") == 0)
     return COLOR_GREEN;
-  if (strcmp(proto, "ARP") == 0) return COLOR_AMBER;
+  if (strcmp(proto, "ARP") == 0) return COLOR_YELLOW;
   if (strcmp(proto, "ICMP") == 0) return COLOR_RED;
-  return COLOR_TEXT;
+  return COLOR_TEXT_SEC;
 }
 
 void draw_custom_scrollbar(float x, float y, float w, float view_h,

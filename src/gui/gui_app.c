@@ -225,6 +225,9 @@ void gui_draw(void) {
   camera.zoom = g_ui_scale;
   BeginMode2D(camera);
 
+  /* Metin secimi & sag-tik kopyalama menusu — kare basi hazirlik */
+  ui_textsel_begin_frame(V_WIDTH, V_HEIGHT);
+
   /* Butun cizimler logical boyutlarda yapilir (birlesik HUD + sekmeler) */
   draw_header(V_WIDTH);
 
@@ -250,6 +253,9 @@ void gui_draw(void) {
   default:
     break;
   }
+
+  /* Metin secimi vurgusu, sag-tik menusu ve kopyalama bildirimi (en ustte) */
+  ui_textsel_end_frame(V_WIDTH, V_HEIGHT);
 
   EndMode2D();
   EndDrawing();

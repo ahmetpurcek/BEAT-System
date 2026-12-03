@@ -79,6 +79,10 @@ int mon_list_remove_at(int idx);
 void ids_rebuild_alert_view(void);
 void mon_list_sync_scope(void);
 void BeginScissorModeScaled(int x, int y, int width, int height);
+void ui_end_scissor(void);
+int ui_textbox(Rectangle bounds, char *text, int textSize, bool editMode);
+void ui_textsel_begin_frame(int W, int H);
+void ui_textsel_end_frame(int W, int H);
 void DrawTextC(const char *text, int x, int y, int size, Color color);
 void DrawTextBold(const char *text, int x, int y, int size, float spacing, Color color);
 int ui_text_w(const char *text, int size);
@@ -131,5 +135,12 @@ float gui_scale(void);
 void gui_draw(void);
 void gui_select_device(const char *ip);
 void draw_panel_sentinel(int W, int H);
+
+/* Tum sekmelerde scissor takibi + gelismis GuiTextBox (Ctrl+A/C/X/V + sag tik) */
+#ifndef GUI_WIDGETS_IMPL
+#define EndScissorMode() ui_end_scissor()
+#define GuiTextBox(bounds, text, textSize, editMode) \
+  ui_textbox((bounds), (text), (textSize), (editMode))
+#endif
 
 #endif /* GUI_INTERNAL_H */

@@ -1,8 +1,10 @@
 /*
- * atlas.c — ATLAS Canli 3D Ag Topolojisi & Trafik Graf Motoru
+ * atlas.c — ATLAS Canli 3D Ag Topolojisi & Zenginlestirilmis Trafik Graf Motoru
  *
- * Paket yakalama (siphon), ARP tarayici, WARDEN IDS, SONAR, ARBITER ve
- * ARP kara delik verilerini birlestirerek gercek zamanli 3D topoloji grafi uretir.
+ * Tum motorlarin (arp_scanner, siphon, warden, sonar, arbiter, arbiter_ratelimit,
+ * arp_block, aegis) verilerini birlestirir; dis hedefler icin pasif DNS/SNI/HTTP/QUIC
+ * IP<->Domain eslestirme, cevrimdisi bulut/CDN siniflandirma, arka plan Reverse DNS
+ * (PTR) ve istege bagli asenkron GeoIP/ASN sorgusu saglar.
  */
 #include "atlas.h"
 #include "warden.h"
@@ -10,25 +12,35 @@
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
+#include "aegis.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <math.h>
+#include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
+#include <unistd.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-/* ===== Dahili gercek zamanli trafik depolama (siphon kancasindan) ===== */
-#define AT_HOST_CAP   256
-#define AT_FLOW_CAP   512
-#define AT_EXT_CAP    128
-#define AT_QPULSE_CAP 128
-#define AT_POS_CAP    256
+/* ===== Dahili gercek zamanli trafik & zenginlestirme depolama ===== */
+#define AT_HOST_CAP    256
+#define AT_FLOW_CAP    512
+#define AT_EXT_CAP     128
+#define AT_QPULSE_CAP  128
+#define AT_POS_CAP     256
+#define AT_DNS_MAP_CAP 512
+#define AT_RDNS_CAP    256
+#define AT_GEO_CAP     128
+#define AT_JOB_Q_CAP   64
 
 typedef struct {
     char     ip[MAX_IP_LEN];
@@ -60,10 +72,13 @@ typedef struct {
 } AtFlowEntry;
 
 typedef struct {
-    char     key[96];       /* alan adi (varsa) veya dis IP */
+    char     key[96];       /* benzersiz anahtar: "EXT:<ip>" veya "EXT:<domain>" */
     char     ip[MAX_IP_LEN];
     char     domain[96];
-    char     last_lan_ip[MAX_IP_LEN];
+    char     lan_peers[ATLAS_EXT_PEERS][MAX_IP_LEN];
+    int      lan_peer_n;
+    int      dst_ports[4];
+    int      dst_port_n;
     uint64_t bytes;
     uint64_t pkts;
     uint64_t win_bytes;
@@ -74,6 +89,28 @@ typedef struct {
     int      blocked;
     double   last_ts;
 } AtExtEntry;
+
+typedef struct {
+    char   ip[MAX_IP_LEN];
+    char   domain[96];
+    double ts;
+} AtDnsMap;
+
+typedef struct {
+    char   ip[MAX_IP_LEN];
+    char   ptr[96];
+    int    state; /* 1=pending, 2=resolved, -1=none */
+} AtRdnsEntry;
+
+typedef struct {
+    char   ip[MAX_IP_LEN];
+    int    state; /* 1=sorgulaniyor, 2=hazir, -1=hata */
+    char   country[40];
+    char   city[40];
+    char   isp[64];
+    char   asn[64];
+    char   org[48];
+} AtGeoEntry;
 
 typedef struct {
     char  src_key[96];
@@ -102,6 +139,24 @@ static int           g_at_flow_n = 0;
 static AtExtEntry    g_at_exts[AT_EXT_CAP];
 static int           g_at_ext_n = 0;
 
+static AtDnsMap      g_at_dns[AT_DNS_MAP_CAP];
+static int           g_at_dns_n = 0;
+
+static AtRdnsEntry   g_at_rdns[AT_RDNS_CAP];
+static int           g_at_rdns_n = 0;
+
+static AtGeoEntry    g_at_geo[AT_GEO_CAP];
+static int           g_at_geo_n = 0;
+
+static char          g_rdns_q[AT_JOB_Q_CAP][MAX_IP_LEN];
+static int           g_rdns_qh = 0, g_rdns_qt = 0;
+static char          g_geo_q[AT_JOB_Q_CAP][MAX_IP_LEN];
+static int           g_geo_qh = 0, g_geo_qt = 0;
+
+static volatile int      g_enrich_stop = 0;
+static int               g_enrich_started = 0;
+static platform_thread_t g_enrich_thr;
+
 static AtQueuedPulse g_at_qpulses[AT_QPULSE_CAP];
 static int           g_at_qpulse_head = 0;
 static int           g_at_qpulse_tail = 0;
@@ -121,23 +176,31 @@ static double at_now_sec(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-static int at_is_private_ipv4(const char *ip) {
+static int at_parse_ipv4_u32(const char *ip, uint32_t *out) {
     unsigned a = 0, b = 0, c = 0, d = 0;
     if (!ip || sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 0;
     if (a > 255 || b > 255 || c > 255 || d > 255) return 0;
-    if (a == 10) return 1;
+    if (out) *out = (a << 24) | (b << 16) | (c << 8) | d;
+    return 1;
+}
+
+static int at_is_private_ipv4(const char *ip) {
+    uint32_t v = 0;
+    if (!at_parse_ipv4_u32(ip, &v)) return 0;
+    unsigned a = (v >> 24) & 0xFF, b = (v >> 16) & 0xFF;
+    if (a == 10 || a == 127) return 1;
     if (a == 172 && b >= 16 && b <= 31) return 1;
     if (a == 192 && b == 168) return 1;
     if (a == 169 && b == 254) return 1;
-    if (a == 127) return 1;
     return 0;
 }
 
 static int at_is_multicast_or_bcast(const char *ip) {
-    unsigned a = 0, b = 0, c = 0, d = 0;
-    if (!ip || sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 1;
+    uint32_t v = 0;
+    if (!at_parse_ipv4_u32(ip, &v)) return 1;
+    unsigned a = (v >> 24) & 0xFF, d = v & 0xFF;
     if (a == 0 || a >= 224) return 1;
-    if (d == 255 || (a == 255 && b == 255 && c == 255 && d == 255)) return 1;
+    if (d == 255 || v == 0xFFFFFFFFu) return 1;
     return 0;
 }
 
@@ -155,15 +218,166 @@ static int at_ci_contains(const char *hay, const char *needle) {
     return 0;
 }
 
-static AtlasNodeKind at_classify_kind(const Device *d) {
+static int at_is_local_dns_noise(const char *dom) {
+    if (!dom || !dom[0]) return 0;
+    return at_ci_contains(dom, ".in-addr.arpa") ||
+           at_ci_contains(dom, ".ip6.arpa") ||
+           at_ci_contains(dom, ".local");
+}
+
+/* ===== Cevrimdisi Bulut / CDN / Organizasyon & Servis Siniflandirici ===== */
+static int at_cidr_match(uint32_t ip, unsigned a, unsigned b, unsigned c, unsigned d, int bits) {
+    uint32_t net = (a << 24) | (b << 16) | (c << 8) | d;
+    uint32_t mask = (bits <= 0) ? 0u : (0xFFFFFFFFu << (32 - bits));
+    return (ip & mask) == (net & mask);
+}
+
+static void at_classify_ext_org(const char *ip, const char *domain,
+                                const char *ptr, char *org_out, size_t sz) {
+    org_out[0] = '\0';
+
+    /* 1. Domain / PTR uzanti kurallari (en kesin) */
+    const char *names[2] = { domain, ptr };
+    for (int k = 0; k < 2; k++) {
+        const char *s = names[k];
+        if (!s || !s[0]) continue;
+        if (at_ci_contains(s, "youtube") || at_ci_contains(s, "googlevideo") ||
+            at_ci_contains(s, "ytimg")) {
+            snprintf(org_out, sz, "Google · YouTube"); return;
+        }
+        if (at_ci_contains(s, "google") || at_ci_contains(s, "1e100.net") ||
+            at_ci_contains(s, "gstatic") || at_ci_contains(s, "googleapis") ||
+            at_ci_contains(s, "gvt1.") || at_ci_contains(s, "gvt2.")) {
+            snprintf(org_out, sz, "Google LLC"); return;
+        }
+        if (at_ci_contains(s, "whatsapp") || at_ci_contains(s, "instagram") ||
+            at_ci_contains(s, "facebook") || at_ci_contains(s, "fbcdn") ||
+            at_ci_contains(s, "fbsbx") || at_ci_contains(s, "meta.com")) {
+            snprintf(org_out, sz, "Meta Platforms"); return;
+        }
+        if (at_ci_contains(s, "cloudflare") || at_ci_contains(s, "one.one")) {
+            snprintf(org_out, sz, "Cloudflare"); return;
+        }
+        if (at_ci_contains(s, "microsoft") || at_ci_contains(s, "azure") ||
+            at_ci_contains(s, "msedge") || at_ci_contains(s, "office") ||
+            at_ci_contains(s, "live.com") || at_ci_contains(s, "windows") ||
+            at_ci_contains(s, "msn.com") || at_ci_contains(s, "bing.com")) {
+            snprintf(org_out, sz, "Microsoft Azure"); return;
+        }
+        if (at_ci_contains(s, "amazonaws") || at_ci_contains(s, "cloudfront") ||
+            at_ci_contains(s, "amazon.")) {
+            snprintf(org_out, sz, "Amazon AWS"); return;
+        }
+        if (at_ci_contains(s, "apple.com") || at_ci_contains(s, "icloud") ||
+            at_ci_contains(s, "mzstatic") || at_ci_contains(s, "aaplimg")) {
+            snprintf(org_out, sz, "Apple Inc."); return;
+        }
+        if (at_ci_contains(s, "github") || at_ci_contains(s, "githubusercontent")) {
+            snprintf(org_out, sz, "GitHub"); return;
+        }
+        if (at_ci_contains(s, "discord")) { snprintf(org_out, sz, "Discord"); return; }
+        if (at_ci_contains(s, "telegram")) { snprintf(org_out, sz, "Telegram"); return; }
+        if (at_ci_contains(s, "netflix") || at_ci_contains(s, "nflxvideo")) {
+            snprintf(org_out, sz, "Netflix"); return;
+        }
+        if (at_ci_contains(s, "openai") || at_ci_contains(s, "chatgpt")) {
+            snprintf(org_out, sz, "OpenAI"); return;
+        }
+        if (at_ci_contains(s, "tiktok") || at_ci_contains(s, "bytedance") ||
+            at_ci_contains(s, "byteoversea")) {
+            snprintf(org_out, sz, "ByteDance · TikTok"); return;
+        }
+        if (at_ci_contains(s, "akamai") || at_ci_contains(s, "akamaiedge") ||
+            at_ci_contains(s, "akadns")) {
+            snprintf(org_out, sz, "Akamai CDN"); return;
+        }
+        if (at_ci_contains(s, "fastly") || at_ci_contains(s, "reddit")) {
+            snprintf(org_out, sz, "Fastly CDN"); return;
+        }
+        if (at_ci_contains(s, "steam") || at_ci_contains(s, "valve")) {
+            snprintf(org_out, sz, "Valve · Steam"); return;
+        }
+        if (at_ci_contains(s, "spotify")) { snprintf(org_out, sz, "Spotify"); return; }
+        if (at_ci_contains(s, "twitch"))  { snprintf(org_out, sz, "Twitch"); return; }
+        if (at_ci_contains(s, "ubuntu") || at_ci_contains(s, "canonical") ||
+            at_ci_contains(s, "debian") || at_ci_contains(s, "kali")) {
+            snprintf(org_out, sz, "Linux Repo / Mirror"); return;
+        }
+    }
+
+    /* 2. Bilinen IPv4 CIDR araliklari (cevrimdisi aninda eslesme) */
+    uint32_t v = 0;
+    if (!at_parse_ipv4_u32(ip, &v)) return;
+
+    if (v == 0x08080808u || v == 0x08080404u) { snprintf(org_out, sz, "Google Public DNS"); return; }
+    if (v == 0x01010101u || v == 0x01000001u) { snprintf(org_out, sz, "Cloudflare DNS"); return; }
+    if (v == 0x09090909u)                     { snprintf(org_out, sz, "Quad9 DNS"); return; }
+    if (at_cidr_match(v, 172, 217, 0, 0, 16) || at_cidr_match(v, 142, 250, 0, 0, 15) ||
+        at_cidr_match(v, 216, 58, 0, 0, 16)  || at_cidr_match(v, 173, 194, 0, 0, 16) ||
+        at_cidr_match(v, 74, 125, 0, 0, 16)  || at_cidr_match(v, 34, 64, 0, 0, 10)   ||
+        at_cidr_match(v, 35, 184, 0, 0, 13)) {
+        snprintf(org_out, sz, "Google Cloud / LLC"); return;
+    }
+    if (at_cidr_match(v, 104, 16, 0, 0, 12)  || at_cidr_match(v, 172, 64, 0, 0, 13) ||
+        at_cidr_match(v, 162, 158, 0, 0, 15) || at_cidr_match(v, 188, 114, 96, 0, 22)) {
+        snprintf(org_out, sz, "Cloudflare"); return;
+    }
+    if (at_cidr_match(v, 57, 144, 0, 0, 14)  || at_cidr_match(v, 157, 240, 0, 0, 16) ||
+        at_cidr_match(v, 31, 13, 0, 0, 16)   || at_cidr_match(v, 185, 60, 216, 0, 22) ||
+        at_cidr_match(v, 69, 171, 224, 0, 19)) {
+        snprintf(org_out, sz, "Meta Platforms"); return;
+    }
+    if (at_cidr_match(v, 40, 64, 0, 0, 10)   || at_cidr_match(v, 20, 0, 0, 0, 8) ||
+        at_cidr_match(v, 52, 96, 0, 0, 12)   || at_cidr_match(v, 13, 64, 0, 0, 11) ||
+        at_cidr_match(v, 204, 79, 197, 0, 24)) {
+        snprintf(org_out, sz, "Microsoft Azure"); return;
+    }
+    if (at_cidr_match(v, 140, 82, 112, 0, 20)) {
+        snprintf(org_out, sz, "GitHub"); return;
+    }
+    if (at_cidr_match(v, 54, 0, 0, 0, 8)     || at_cidr_match(v, 52, 0, 0, 0, 11) ||
+        at_cidr_match(v, 3, 0, 0, 0, 8)      || at_cidr_match(v, 18, 0, 0, 0, 8)  ||
+        at_cidr_match(v, 13, 32, 0, 0, 15)   || at_cidr_match(v, 99, 84, 0, 0, 14)) {
+        snprintf(org_out, sz, "Amazon AWS"); return;
+    }
+    if (at_cidr_match(v, 17, 0, 0, 0, 8)) {
+        snprintf(org_out, sz, "Apple Inc."); return;
+    }
+    if (at_cidr_match(v, 151, 101, 0, 0, 16)) {
+        snprintf(org_out, sz, "Fastly CDN"); return;
+    }
+    if (at_cidr_match(v, 23, 32, 0, 0, 11)   || at_cidr_match(v, 104, 64, 0, 0, 10) ||
+        at_cidr_match(v, 23, 192, 0, 0, 11)) {
+        snprintf(org_out, sz, "Akamai CDN"); return;
+    }
+    if (at_cidr_match(v, 149, 154, 160, 0, 20) || at_cidr_match(v, 91, 108, 0, 0, 16)) {
+        snprintf(org_out, sz, "Telegram"); return;
+    }
+}
+
+static void at_port_service_hint(int port, const char *proto, char *out, size_t sz) {
+    if (port == 443)      snprintf(out, sz, (proto && strcmp(proto, "QUIC") == 0) ? "443/QUIC" : "443/HTTPS");
+    else if (port == 80)  snprintf(out, sz, "80/HTTP");
+    else if (port == 53)  snprintf(out, sz, "53/DNS");
+    else if (port == 22)  snprintf(out, sz, "22/SSH");
+    else if (port == 123) snprintf(out, sz, "123/NTP");
+    else if (port == 25 || port == 587 || port == 465) snprintf(out, sz, "%d/SMTP", port);
+    else if (port == 993 || port == 143) snprintf(out, sz, "%d/IMAP", port);
+    else if (port == 3478 || port == 19302) snprintf(out, sz, "%d/STUN", port);
+    else if (port == 1194 || port == 51820) snprintf(out, sz, "%d/VPN", port);
+    else if (port > 0)    snprintf(out, sz, "%d/%s", port, (proto && proto[0]) ? proto : "IP");
+    else                  snprintf(out, sz, "%s", (proto && proto[0]) ? proto : "IP");
+}
+
+static AtlasNodeKind at_classify_kind(const Device *d, int open_ports) {
     if (d->is_gateway) return ATLAS_NODE_GATEWAY;
     if (d->is_local)   return ATLAS_NODE_LOCAL;
 
-    if (at_ci_contains(d->type, "kamera") || at_ci_contains(d->type, "cam") ||
-        at_ci_contains(d->vendor, "hikvision") || at_ci_contains(d->vendor, "dahua") ||
-        at_ci_contains(d->vendor, "reolink") || at_ci_contains(d->vendor, "axis") ||
-        at_ci_contains(d->vendor, "foscam") || at_ci_contains(d->vendor, "ezviz"))
-        return ATLAS_NODE_CAMERA;
+    if (at_ci_contains(d->type, "sunucu") || at_ci_contains(d->type, "server") ||
+        at_ci_contains(d->type, "nas") || at_ci_contains(d->vendor, "synology") ||
+        at_ci_contains(d->vendor, "qnap") || at_ci_contains(d->vendor, "supermicro") ||
+        at_ci_contains(d->vendor, "proxmox") || open_ports >= 4)
+        return ATLAS_NODE_SERVER;
 
     if (at_ci_contains(d->type, "mobil") || at_ci_contains(d->type, "telefon") ||
         at_ci_contains(d->type, "phone") || at_ci_contains(d->type, "tablet") ||
@@ -173,7 +387,6 @@ static AtlasNodeKind at_classify_kind(const Device *d) {
         return ATLAS_NODE_MOBILE;
 
     if (at_ci_contains(d->type, "bilgisayar") || at_ci_contains(d->type, "pc") ||
-        at_ci_contains(d->type, "sunucu") || at_ci_contains(d->type, "server") ||
         at_ci_contains(d->type, "laptop") || at_ci_contains(d->type, "workstation") ||
         at_ci_contains(d->vendor, "intel") || at_ci_contains(d->vendor, "dell") ||
         at_ci_contains(d->vendor, "lenovo") || at_ci_contains(d->vendor, "asus") ||
@@ -187,16 +400,201 @@ static AtlasNodeKind at_classify_kind(const Device *d) {
     return ATLAS_NODE_IOT;
 }
 
+/* ===== Pasif DNS / SNI IP <-> Domain Tablosu ===== */
+static void at_dns_map_put_locked(const char *ip, const char *domain, double now) {
+    if (!ip || !ip[0] || !domain || !domain[0] || at_is_local_dns_noise(domain)) return;
+    int oldest = 0;
+    double ots = 1e30;
+    for (int i = 0; i < g_at_dns_n; i++) {
+        if (strcmp(g_at_dns[i].ip, ip) == 0) {
+            snprintf(g_at_dns[i].domain, sizeof(g_at_dns[i].domain), "%.95s", domain);
+            g_at_dns[i].ts = now;
+            return;
+        }
+        if (g_at_dns[i].ts < ots) { ots = g_at_dns[i].ts; oldest = i; }
+    }
+    int slot = (g_at_dns_n < AT_DNS_MAP_CAP) ? g_at_dns_n++ : oldest;
+    snprintf(g_at_dns[slot].ip, sizeof(g_at_dns[slot].ip), "%.45s", ip);
+    snprintf(g_at_dns[slot].domain, sizeof(g_at_dns[slot].domain), "%.95s", domain);
+    g_at_dns[slot].ts = now;
+}
+
+static const char *at_dns_map_get_locked(const char *ip) {
+    if (!ip || !ip[0]) return NULL;
+    for (int i = 0; i < g_at_dns_n; i++) {
+        if (strcmp(g_at_dns[i].ip, ip) == 0) return g_at_dns[i].domain;
+    }
+    return NULL;
+}
+
+/* ===== Arka Plan rDNS (PTR) + Istege Bagli GeoIP/ASN Iscisi ===== */
+static void at_queue_rdns_locked(const char *ip) {
+    if (!ip || !ip[0] || at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
+    for (int i = 0; i < g_at_rdns_n; i++) {
+        if (strcmp(g_at_rdns[i].ip, ip) == 0) return; /* zaten sorgulandi veya sirada */
+    }
+    if (g_at_rdns_n >= AT_RDNS_CAP) return;
+    int next = (g_rdns_qh + 1) % AT_JOB_Q_CAP;
+    if (next == g_rdns_qt) return;
+
+    AtRdnsEntry *e = &g_at_rdns[g_at_rdns_n++];
+    memset(e, 0, sizeof(*e));
+    snprintf(e->ip, sizeof(e->ip), "%.45s", ip);
+    e->state = 1;
+    snprintf(g_rdns_q[g_rdns_qh], MAX_IP_LEN, "%.45s", ip);
+    g_rdns_qh = next;
+}
+
+static int at_json_str_field(const char *json, const char *key, char *out, size_t sz) {
+    out[0] = '\0';
+    if (!json || !key) return 0;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    size_t j = 0;
+    while (*p && *p != '"' && j + 1 < sz) {
+        if (*p == '\\' && p[1]) { p++; }
+        out[j++] = *p++;
+    }
+    out[j] = '\0';
+    return j > 0;
+}
+
+static int at_fetch_geoip_http(const char *ip, AtGeoEntry *out) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo("ip-api.com", "80", &hints, &res) != 0 || !res) return -1;
+
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) { freeaddrinfo(res); return -1; }
+
+    struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    int ok = -1;
+    if (connect(fd, res->ai_addr, res->ai_addrlen) == 0) {
+        char req[256];
+        int rlen = snprintf(req, sizeof(req),
+            "GET /json/%.45s?fields=status,country,countryCode,city,isp,org,as HTTP/1.0\r\n"
+            "Host: ip-api.com\r\n"
+            "User-Agent: Ashwire-Atlas/1.0\r\n"
+            "Connection: close\r\n\r\n", ip);
+        if (send(fd, req, (size_t)rlen, 0) > 0) {
+            char resp[2048];
+            ssize_t tot = 0, n;
+            while (tot < (ssize_t)sizeof(resp) - 1 &&
+                   (n = recv(fd, resp + tot, sizeof(resp) - 1 - (size_t)tot, 0)) > 0) {
+                tot += n;
+            }
+            resp[tot] = '\0';
+            const char *body = strstr(resp, "\r\n\r\n");
+            if (body) {
+                body += 4;
+                char st[16] = "";
+                if (at_json_str_field(body, "status", st, sizeof(st)) &&
+                    strcmp(st, "success") == 0) {
+                    char cc[8] = "", cn[32] = "";
+                    at_json_str_field(body, "country", cn, sizeof(cn));
+                    at_json_str_field(body, "countryCode", cc, sizeof(cc));
+                    if (cn[0] && cc[0])
+                        snprintf(out->country, sizeof(out->country), "%.28s (%.4s)", cn, cc);
+                    else
+                        snprintf(out->country, sizeof(out->country), "%.39s", cn);
+                    at_json_str_field(body, "city", out->city, sizeof(out->city));
+                    at_json_str_field(body, "isp",  out->isp,  sizeof(out->isp));
+                    at_json_str_field(body, "org",  out->org,  sizeof(out->org));
+                    at_json_str_field(body, "as",   out->asn,  sizeof(out->asn));
+                    ok = 0;
+                }
+            }
+        }
+    }
+    close(fd);
+    freeaddrinfo(res);
+    return ok;
+}
+
+static void *at_enrich_worker(void *arg) {
+    (void)arg;
+    while (!g_enrich_stop) {
+        char geo_ip[MAX_IP_LEN] = "";
+        char rdns_ip[MAX_IP_LEN] = "";
+
+        platform_mutex_lock(&g_at_lock);
+        if (g_geo_qt != g_geo_qh) {
+            snprintf(geo_ip, sizeof(geo_ip), "%s", g_geo_q[g_geo_qt]);
+            g_geo_qt = (g_geo_qt + 1) % AT_JOB_Q_CAP;
+        } else if (g_rdns_qt != g_rdns_qh) {
+            snprintf(rdns_ip, sizeof(rdns_ip), "%s", g_rdns_q[g_rdns_qt]);
+            g_rdns_qt = (g_rdns_qt + 1) % AT_JOB_Q_CAP;
+        }
+        platform_mutex_unlock(&g_at_lock);
+
+        if (geo_ip[0]) {
+            AtGeoEntry res;
+            memset(&res, 0, sizeof(res));
+            snprintf(res.ip, sizeof(res.ip), "%s", geo_ip);
+            int rc = at_fetch_geoip_http(geo_ip, &res);
+            res.state = (rc == 0) ? 2 : -1;
+
+            platform_mutex_lock(&g_at_lock);
+            for (int i = 0; i < g_at_geo_n; i++) {
+                if (strcmp(g_at_geo[i].ip, geo_ip) == 0) {
+                    g_at_geo[i] = res;
+                    break;
+                }
+            }
+            platform_mutex_unlock(&g_at_lock);
+            continue;
+        }
+
+        if (rdns_ip[0]) {
+            struct sockaddr_in sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.sin_family = AF_INET;
+            char host[128] = "";
+            int ok = 0;
+            if (inet_pton(AF_INET, rdns_ip, &sa.sin_addr) == 1) {
+                if (getnameinfo((struct sockaddr *)&sa, sizeof(sa),
+                                host, sizeof(host), NULL, 0, NI_NAMEREQD) == 0 &&
+                    host[0] && strcmp(host, rdns_ip) != 0) {
+                    ok = 1;
+                }
+            }
+            platform_mutex_lock(&g_at_lock);
+            for (int i = 0; i < g_at_rdns_n; i++) {
+                if (strcmp(g_at_rdns[i].ip, rdns_ip) == 0) {
+                    if (ok) {
+                        snprintf(g_at_rdns[i].ptr, sizeof(g_at_rdns[i].ptr), "%.95s", host);
+                        g_at_rdns[i].state = 2;
+                    } else {
+                        g_at_rdns[i].state = -1;
+                    }
+                    break;
+                }
+            }
+            platform_mutex_unlock(&g_at_lock);
+            continue;
+        }
+
+        platform_sleep_ms(120);
+    }
+    return NULL;
+}
+
+/* ===== Trafik tablo yardimcilari ===== */
 static AtHostTraffic *at_host_get_or_add(const char *ip, double now) {
     if (!ip || !ip[0]) return NULL;
     int oldest = 0;
     double oldest_ts = 1e30;
     for (int i = 0; i < g_at_host_n; i++) {
         if (strcmp(g_at_hosts[i].ip, ip) == 0) return &g_at_hosts[i];
-        if (g_at_hosts[i].last_ts < oldest_ts) {
-            oldest_ts = g_at_hosts[i].last_ts;
-            oldest = i;
-        }
+        if (g_at_hosts[i].last_ts < oldest_ts) { oldest_ts = g_at_hosts[i].last_ts; oldest = i; }
     }
     int slot = (g_at_host_n < AT_HOST_CAP) ? g_at_host_n++ : oldest;
     memset(&g_at_hosts[slot], 0, sizeof(g_at_hosts[slot]));
@@ -213,10 +611,7 @@ static AtFlowEntry *at_flow_get_or_add(const char *ip1, const char *ip2, double 
     for (int i = 0; i < g_at_flow_n; i++) {
         if (strcmp(g_at_flows[i].a, a) == 0 && strcmp(g_at_flows[i].b, b) == 0)
             return &g_at_flows[i];
-        if (g_at_flows[i].last_ts < oldest_ts) {
-            oldest_ts = g_at_flows[i].last_ts;
-            oldest = i;
-        }
+        if (g_at_flows[i].last_ts < oldest_ts) { oldest_ts = g_at_flows[i].last_ts; oldest = i; }
     }
     int slot = (g_at_flow_n < AT_FLOW_CAP) ? g_at_flow_n++ : oldest;
     memset(&g_at_flows[slot], 0, sizeof(g_at_flows[slot]));
@@ -226,48 +621,62 @@ static AtFlowEntry *at_flow_get_or_add(const char *ip1, const char *ip2, double 
     return &g_at_flows[slot];
 }
 
-static int at_is_local_dns_noise(const char *dom) {
-    if (!dom || !dom[0]) return 0;
-    return at_ci_contains(dom, ".in-addr.arpa") ||
-           at_ci_contains(dom, ".ip6.arpa") ||
-           at_ci_contains(dom, ".local");
-}
-
-static AtExtEntry *at_ext_get_or_add(const char *key, const char *ip,
-                                     const char *domain, double now) {
-    if (!key || !key[0]) return NULL;
+static AtExtEntry *at_ext_get_or_add_locked(const char *ip, const char *domain, double now) {
+    /* IP bazli birlestirme: ayni dis IP icin tek kayit tut, domain geldikce zenginlestir */
     int oldest = 0;
     double oldest_ts = 1e30;
     for (int i = 0; i < g_at_ext_n; i++) {
-        if (strcmp(g_at_exts[i].key, key) == 0) {
+        int ip_match  = (ip && ip[0] && g_at_exts[i].ip[0] && strcmp(g_at_exts[i].ip, ip) == 0);
+        int dom_match = (domain && domain[0] && g_at_exts[i].domain[0] &&
+                         strcmp(g_at_exts[i].domain, domain) == 0);
+        if (ip_match || dom_match) {
             if (ip && ip[0] && !g_at_exts[i].ip[0])
-                snprintf(g_at_exts[i].ip, sizeof(g_at_exts[i].ip), "%s", ip);
+                snprintf(g_at_exts[i].ip, sizeof(g_at_exts[i].ip), "%.45s", ip);
+            if (domain && domain[0] && !at_is_local_dns_noise(domain))
+                snprintf(g_at_exts[i].domain, sizeof(g_at_exts[i].domain), "%.95s", domain);
             return &g_at_exts[i];
         }
-        if (g_at_exts[i].last_ts < oldest_ts) {
-            oldest_ts = g_at_exts[i].last_ts;
-            oldest = i;
-        }
+        if (g_at_exts[i].last_ts < oldest_ts) { oldest_ts = g_at_exts[i].last_ts; oldest = i; }
     }
     int slot = (g_at_ext_n < AT_EXT_CAP) ? g_at_ext_n++ : oldest;
     memset(&g_at_exts[slot], 0, sizeof(g_at_exts[slot]));
-    snprintf(g_at_exts[slot].key, sizeof(g_at_exts[slot].key), "%s", key);
-    if (ip && ip[0])
-        snprintf(g_at_exts[slot].ip, sizeof(g_at_exts[slot].ip), "%s", ip);
-    if (domain && domain[0])
-        snprintf(g_at_exts[slot].domain, sizeof(g_at_exts[slot].domain), "%s", domain);
+    if (ip && ip[0]) {
+        snprintf(g_at_exts[slot].key, sizeof(g_at_exts[slot].key), "EXT:%.88s", ip);
+        snprintf(g_at_exts[slot].ip, sizeof(g_at_exts[slot].ip), "%.45s", ip);
+    } else if (domain && domain[0]) {
+        snprintf(g_at_exts[slot].key, sizeof(g_at_exts[slot].key), "EXT:%.88s", domain);
+    }
+    if (domain && domain[0] && !at_is_local_dns_noise(domain))
+        snprintf(g_at_exts[slot].domain, sizeof(g_at_exts[slot].domain), "%.95s", domain);
     g_at_exts[slot].last_ts = now;
     return &g_at_exts[slot];
+}
+
+static void at_ext_note_peer_port_locked(AtExtEntry *e, const char *lan_ip, int dport) {
+    if (!e) return;
+    if (lan_ip && lan_ip[0]) {
+        int found = 0;
+        for (int i = 0; i < e->lan_peer_n; i++)
+            if (strcmp(e->lan_peers[i], lan_ip) == 0) { found = 1; break; }
+        if (!found && e->lan_peer_n < ATLAS_EXT_PEERS)
+            snprintf(e->lan_peers[e->lan_peer_n++], MAX_IP_LEN, "%.45s", lan_ip);
+    }
+    if (dport > 0 && dport < 65536) {
+        int found = 0;
+        for (int i = 0; i < e->dst_port_n; i++)
+            if (e->dst_ports[i] == dport) { found = 1; break; }
+        if (!found && e->dst_port_n < 4) e->dst_ports[e->dst_port_n++] = dport;
+    }
 }
 
 static void at_queue_pulse_locked(const char *src_k, const char *dst_k,
                                   const char *proto, int pkt_len, int is_threat) {
     int next = (g_at_qpulse_head + 1) % AT_QPULSE_CAP;
-    if (next == g_at_qpulse_tail) return; /* dolu -> dusur */
+    if (next == g_at_qpulse_tail) return;
     AtQueuedPulse *qp = &g_at_qpulses[g_at_qpulse_head];
-    snprintf(qp->src_key, sizeof(qp->src_key), "%s", src_k ? src_k : "");
-    snprintf(qp->dst_key, sizeof(qp->dst_key), "%s", dst_k ? dst_k : "");
-    snprintf(qp->proto, sizeof(qp->proto), "%s", (proto && proto[0]) ? proto : "TCP");
+    snprintf(qp->src_key, sizeof(qp->src_key), "%.95s", src_k ? src_k : "");
+    snprintf(qp->dst_key, sizeof(qp->dst_key), "%.95s", dst_k ? dst_k : "");
+    snprintf(qp->proto, sizeof(qp->proto), "%.15s", (proto && proto[0]) ? proto : "TCP");
     float s = (float)pkt_len / 1500.0f;
     if (s < 0.25f) s = 0.25f;
     if (s > 1.0f)  s = 1.0f;
@@ -284,10 +693,19 @@ void atlas_init(void) {
     g_at_last_rate_ts = at_now_sec();
     memset(g_live_pulses, 0, sizeof(g_live_pulses));
     g_pos_count = 0;
+    g_enrich_stop = 0;
+    if (platform_thread_create(&g_enrich_thr, at_enrich_worker, NULL) == 0) {
+        g_enrich_started = 1;
+    }
 }
 
 void atlas_cleanup(void) {
     if (!g_at_inited) return;
+    g_enrich_stop = 1;
+    if (g_enrich_started) {
+        platform_thread_join(g_enrich_thr);
+        g_enrich_started = 0;
+    }
     platform_mutex_destroy(&g_at_lock);
     g_at_inited = 0;
 }
@@ -302,6 +720,56 @@ void atlas_reset_traffic(void) {
     g_at_qpulse_tail = 0;
     platform_mutex_unlock(&g_at_lock);
     memset(g_live_pulses, 0, sizeof(g_live_pulses));
+}
+
+void atlas_note_dns_answer(const char *domain, const char *ipv4) {
+    if (!g_at_inited || !domain || !domain[0] || !ipv4 || !ipv4[0]) return;
+    if (at_is_local_dns_noise(domain)) return;
+    double now = at_now_sec();
+    platform_mutex_lock(&g_at_lock);
+    at_dns_map_put_locked(ipv4, domain, now);
+    /* Mevcut dis kayit varsa alan adini aninda guncelle */
+    for (int i = 0; i < g_at_ext_n; i++) {
+        if (strcmp(g_at_exts[i].ip, ipv4) == 0 && !g_at_exts[i].domain[0]) {
+            snprintf(g_at_exts[i].domain, sizeof(g_at_exts[i].domain), "%.95s", domain);
+        }
+    }
+    platform_mutex_unlock(&g_at_lock);
+}
+
+void atlas_request_geoip(const char *ip) {
+    if (!g_at_inited || !ip || !ip[0]) return;
+    if (at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
+
+    platform_mutex_lock(&g_at_lock);
+    int slot = -1;
+    for (int i = 0; i < g_at_geo_n; i++) {
+        if (strcmp(g_at_geo[i].ip, ip) == 0) {
+            if (g_at_geo[i].state == 1) { /* zaten sorgulaniyor */
+                platform_mutex_unlock(&g_at_lock);
+                return;
+            }
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        if (g_at_geo_n >= AT_GEO_CAP) {
+            platform_mutex_unlock(&g_at_lock);
+            return;
+        }
+        slot = g_at_geo_n++;
+    }
+    memset(&g_at_geo[slot], 0, sizeof(g_at_geo[slot]));
+    snprintf(g_at_geo[slot].ip, sizeof(g_at_geo[slot].ip), "%.45s", ip);
+    g_at_geo[slot].state = 1;
+
+    int next = (g_geo_qh + 1) % AT_JOB_Q_CAP;
+    if (next != g_geo_qt) {
+        snprintf(g_geo_q[g_geo_qh], MAX_IP_LEN, "%.45s", ip);
+        g_geo_qh = next;
+    }
+    platform_mutex_unlock(&g_at_lock);
 }
 
 /* ===== Canli paket kancasi ===== */
@@ -319,6 +787,8 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
     double now = at_now_sec();
     uint64_t plen = (pkt->length > 0) ? (uint64_t)pkt->length : 64;
     const char *proto = pkt->protocol[0] ? pkt->protocol : "TCP";
+    int dport = pkt->dst_port[0] ? atoi(pkt->dst_port) : 0;
+    int sport = pkt->src_port[0] ? atoi(pkt->src_port) : 0;
 
     platform_mutex_lock(&g_at_lock);
 
@@ -346,7 +816,6 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
     }
 
     if (src_priv && dst_priv) {
-        /* LAN <-> LAN akisi */
         AtFlowEntry *f = at_flow_get_or_add(pkt->src_ip, pkt->dst_ip, now);
         if (f) {
             f->bytes += plen;
@@ -358,52 +827,50 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
         }
         at_queue_pulse_locked(pkt->src_ip, pkt->dst_ip, proto, (int)plen, 0);
     } else if (src_priv && !dst_priv) {
-        /* LAN -> WAN / Dis hedef */
         const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
-        char ext_key[96];
-        if (dom[0])
-            snprintf(ext_key, sizeof(ext_key), "EXT:%.88s", dom);
-        else
-            snprintf(ext_key, sizeof(ext_key), "EXT:%.88s", pkt->dst_ip);
-
-        AtExtEntry *e = at_ext_get_or_add(ext_key, pkt->dst_ip, dom, now);
+        if (dom[0]) at_dns_map_put_locked(pkt->dst_ip, dom, now);
+        else {
+            const char *mapped = at_dns_map_get_locked(pkt->dst_ip);
+            if (mapped) dom = mapped;
+        }
+        AtExtEntry *e = at_ext_get_or_add_locked(pkt->dst_ip, dom, now);
         if (e) {
             e->bytes += plen;
             e->pkts++;
             e->win_bytes += plen;
             e->win_pkts++;
             snprintf(e->proto, sizeof(e->proto), "%.15s", proto);
-            snprintf(e->last_lan_ip, sizeof(e->last_lan_ip), "%s", pkt->src_ip);
+            at_ext_note_peer_port_locked(e, pkt->src_ip, dport);
             e->last_ts = now;
+            if (!e->domain[0]) at_queue_rdns_locked(pkt->dst_ip);
+            at_queue_pulse_locked(pkt->src_ip, "WAN", proto, (int)plen, 0);
+            at_queue_pulse_locked("WAN", e->key, proto, (int)plen, 0);
         }
-        at_queue_pulse_locked(pkt->src_ip, "WAN", proto, (int)plen, 0);
-        at_queue_pulse_locked("WAN", ext_key, proto, (int)plen, 0);
     } else if (!src_priv && dst_priv) {
-        /* WAN -> LAN */
         const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
-        char ext_key[96];
-        if (dom[0])
-            snprintf(ext_key, sizeof(ext_key), "EXT:%.88s", dom);
-        else
-            snprintf(ext_key, sizeof(ext_key), "EXT:%.88s", pkt->src_ip);
-
-        AtExtEntry *e = at_ext_get_or_add(ext_key, pkt->src_ip, dom, now);
+        if (dom[0]) at_dns_map_put_locked(pkt->src_ip, dom, now);
+        else {
+            const char *mapped = at_dns_map_get_locked(pkt->src_ip);
+            if (mapped) dom = mapped;
+        }
+        AtExtEntry *e = at_ext_get_or_add_locked(pkt->src_ip, dom, now);
         if (e) {
             e->bytes += plen;
             e->pkts++;
             e->win_bytes += plen;
             e->win_pkts++;
             snprintf(e->proto, sizeof(e->proto), "%.15s", proto);
-            snprintf(e->last_lan_ip, sizeof(e->last_lan_ip), "%s", pkt->dst_ip);
+            at_ext_note_peer_port_locked(e, pkt->dst_ip, sport);
             e->last_ts = now;
+            if (!e->domain[0]) at_queue_rdns_locked(pkt->src_ip);
+            at_queue_pulse_locked("WAN", pkt->dst_ip, proto, (int)plen, 0);
         }
-        at_queue_pulse_locked("WAN", pkt->dst_ip, proto, (int)plen, 0);
     }
 
     platform_mutex_unlock(&g_at_lock);
 }
 
-/* ===== Pozisyon onbellegi ===== */
+/* ===== Pozisyon onbellegi & Graf yardimcilari ===== */
 static AtPosCache *at_pos_find_or_add(const char *key, float init_x,
                                       float init_y, float init_z) {
     for (int i = 0; i < g_pos_count; i++) {
@@ -413,17 +880,14 @@ static AtPosCache *at_pos_find_or_add(const char *key, float init_x,
     AtPosCache *p = &g_pos_cache[g_pos_count++];
     memset(p, 0, sizeof(*p));
     snprintf(p->key, sizeof(p->key), "%s", key);
-    p->x = init_x;
-    p->y = init_y;
-    p->z = init_z;
+    p->x = init_x; p->y = init_y; p->z = init_z;
     p->valid = 1;
     return p;
 }
 
 static int at_find_node(const AtlasGraph *g, const char *key) {
-    for (int i = 0; i < g->node_count; i++) {
+    for (int i = 0; i < g->node_count; i++)
         if (strcmp(g->nodes[i].key, key) == 0) return i;
-    }
     return -1;
 }
 
@@ -490,12 +954,14 @@ void atlas_update(const ScanResults *scan,
 
     double now = at_now_sec();
 
-    /* 1. Kilitli anlik goruntu: trafik sayaclari + hiz penceresi + kuyruk nabizlari */
+    /* 1. Kilitli anlik goruntu: trafik, rDNS, GeoIP, nabizlar */
     static AtHostTraffic hsnap[AT_HOST_CAP];
     static AtFlowEntry   fsnap[AT_FLOW_CAP];
     static AtExtEntry    esnap[AT_EXT_CAP];
+    static AtRdnsEntry   rsnap[AT_RDNS_CAP];
+    static AtGeoEntry    gsnap[AT_GEO_CAP];
     static AtQueuedPulse qsnap[AT_QPULSE_CAP];
-    int hn = 0, fn = 0, en = 0, qn = 0;
+    int hn = 0, fn = 0, en = 0, rdn = 0, gn = 0, qn = 0;
 
     platform_mutex_lock(&g_at_lock);
     double rdt = now - g_at_last_rate_ts;
@@ -531,31 +997,27 @@ void atlas_update(const ScanResults *scan,
         g_at_last_rate_ts = now;
     }
 
-    hn = g_at_host_n;
-    if (hn > 0) memcpy(hsnap, g_at_hosts, (size_t)hn * sizeof(AtHostTraffic));
-    fn = g_at_flow_n;
-    if (fn > 0) memcpy(fsnap, g_at_flows, (size_t)fn * sizeof(AtFlowEntry));
-    en = g_at_ext_n;
-    if (en > 0) memcpy(esnap, g_at_exts, (size_t)en * sizeof(AtExtEntry));
+    hn  = g_at_host_n; if (hn  > 0) memcpy(hsnap, g_at_hosts, (size_t)hn  * sizeof(AtHostTraffic));
+    fn  = g_at_flow_n; if (fn  > 0) memcpy(fsnap, g_at_flows, (size_t)fn  * sizeof(AtFlowEntry));
+    en  = g_at_ext_n;  if (en  > 0) memcpy(esnap, g_at_exts,  (size_t)en  * sizeof(AtExtEntry));
+    rdn = g_at_rdns_n; if (rdn > 0) memcpy(rsnap, g_at_rdns,  (size_t)rdn * sizeof(AtRdnsEntry));
+    gn  = g_at_geo_n;  if (gn  > 0) memcpy(gsnap, g_at_geo,   (size_t)gn  * sizeof(AtGeoEntry));
     while (g_at_qpulse_tail != g_at_qpulse_head && qn < AT_QPULSE_CAP) {
         qsnap[qn++] = g_at_qpulses[g_at_qpulse_tail];
         g_at_qpulse_tail = (g_at_qpulse_tail + 1) % AT_QPULSE_CAP;
     }
     platform_mutex_unlock(&g_at_lock);
 
-    /* 2. Diger motorlardan anlik goruntuler (periyodik olarak hafif kopya) */
+    /* 2. Diger motorlardan periyodik hafif anlik goruntuler (0.45 sn) */
     static IdsHostThreatSnapshot ids_hosts;
     static IdsGuiAlert           ids_alerts[IDS_MAX_GUI_ALERTS];
     static PortScanTargetSummary ps_sums[64];
     static ArbiterObs            arb_obs[256];
     static ArbiterRateLimitRule  rl_rules[ARB_RL_MAX];
-    static double                last_aux_ts = -10.0;
-    static int                   ids_alert_n = 0;
-    static int                   ps_n = 0;
-    static int                   obs_n = 0;
-    static int                   rl_n = 0;
-    static int                   rule_n = 0;
     static ArbiterRule           arb_rules[256];
+    static AegisEvent            ag_events[AEGIS_MAX_EVENTS];
+    static double                last_aux_ts = -10.0;
+    static int                   ids_alert_n = 0, ps_n = 0, obs_n = 0, rl_n = 0, rule_n = 0, ag_ev_n = 0;
 
     if (now - last_aux_ts >= 0.45) {
         ids_get_host_threat_snapshot(&ids_hosts);
@@ -570,11 +1032,27 @@ void atlas_update(const ScanResults *scan,
         for (int i = 0; i < rc; i++) {
             if (arbiter_get_rule(i, &arb_rules[rule_n])) rule_n++;
         }
+        ag_ev_n = aegis_get_events(ag_events, AEGIS_MAX_EVENTS);
+
+        /* Arbiter gozlemlerinden IP <-> Domain tablosunu besle */
+        for (int o = 0; o < obs_n; o++) {
+            if (!arb_obs[o].domain[0] || at_is_local_dns_noise(arb_obs[o].domain)) continue;
+            ArbiterObsEvent ev1[1];
+            int ret = 0, th = 0;
+            if (arbiter_obs_events(arb_obs[o].ip, arb_obs[o].domain, ev1, 1, &ret, &th) &&
+                ret > 0 && ev1[0].resolved_ip[0] &&
+                !at_is_private_ipv4(ev1[0].resolved_ip)) {
+                atlas_note_dns_answer(arb_obs[o].domain, ev1[0].resolved_ip);
+            }
+        }
         last_aux_ts = now;
     }
 
     int spoof_running = arp_spoof_is_running();
     out->mitm_active = spoof_running;
+    time_t wall = time(NULL);
+
+    for (int r = 0; r < rule_n; r++) out->arb_total_hits += arb_rules[r].hits;
 
     /* 3. WAN / INTERNET sanal dugumu (her zaman index 0) */
     {
@@ -607,10 +1085,42 @@ void atlas_update(const ScanResults *scan,
         snprintf(nd->hostname, sizeof(nd->hostname), "%s", d->hostname);
         snprintf(nd->device_type, sizeof(nd->device_type), "%s",
                  d->type[0] ? d->type : "Ağ Cihazı");
-        nd->is_gateway = d->is_gateway;
-        nd->is_local   = d->is_local;
-        nd->kind       = at_classify_kind(d);
+        nd->discovered_at = d->discovered_at;
+        nd->last_seen     = d->last_seen;
+        nd->is_gateway    = d->is_gateway;
+        nd->is_local      = d->is_local;
 
+        /* SONAR fuzyonu (kind tespiti icin once oku) */
+        for (int p = 0; p < ps_n; p++) {
+            if (strcmp(ps_sums[p].target_ip, d->ip) == 0) {
+                nd->open_ports     = ps_sums[p].open_count;
+                nd->vuln_count     = ps_sums[p].total_vulns_found;
+                nd->crit_vulns     = ps_sums[p].crit_vuln_count;
+                nd->max_cvss       = ps_sums[p].max_cvss;
+                nd->sonar_scanning = ps_sums[p].is_scanning;
+                if (ps_sums[p].open_count > 0) {
+                    PortScanResults full;
+                    memset(&full, 0, sizeof(full));
+                    if (portscan_get_results(d->ip, &full)) {
+                        if (full.os_guess[0])
+                            snprintf(nd->os_guess, sizeof(nd->os_guess), "%.47s", full.os_guess);
+                        for (int k = 0; k < full.ports_count && nd->open_port_list_n < ATLAS_TOP_PORTS; k++) {
+                            if (full.ports[k].status == PORT_OPEN) {
+                                const char *snm = full.ports[k].service[0]
+                                                      ? full.ports[k].service
+                                                      : portscan_service_name(full.ports[k].port);
+                                snprintf(nd->open_port_list[nd->open_port_list_n++], 24,
+                                         "%d/%.15s", full.ports[k].port, snm ? snm : "tcp");
+                            }
+                        }
+                        portscan_free_results(&full);
+                    }
+                }
+                break;
+            }
+        }
+
+        nd->kind = at_classify_kind(d, nd->open_ports);
         if (d->is_gateway) {
             out->gw_idx = ni;
             nd->radius = 1.05f;
@@ -621,7 +1131,6 @@ void atlas_update(const ScanResults *scan,
             nd->radius = 0.78f;
         }
 
-        /* Kisa etiket */
         if (d->hostname[0] && strcmp(d->hostname, d->ip) != 0 &&
             strcmp(d->hostname, "Bilinmiyor") != 0) {
             snprintf(nd->label, sizeof(nd->label), "%.24s", d->hostname);
@@ -629,7 +1138,6 @@ void atlas_update(const ScanResults *scan,
             snprintf(nd->label, sizeof(nd->label), "%s", d->ip);
         }
 
-        /* Izleme / MITM / ARP kara delik durumlari */
         for (int m = 0; m < mon_count; m++) {
             if (strcmp(mon_ips[m], d->ip) == 0) { nd->is_monitored = 1; break; }
         }
@@ -660,7 +1168,7 @@ void atlas_update(const ScanResults *scan,
             }
         }
 
-        /* WARDEN fuzyonu */
+        /* WARDEN fuzyonu (skorlar + benzersiz son alarm imzalari) */
         for (int ih = 0; ih < ids_hosts.count; ih++) {
             if (strcmp(ids_hosts.hosts[ih].ip, d->ip) == 0) {
                 nd->attack_score = ids_hosts.hosts[ih].attack_score;
@@ -678,18 +1186,15 @@ void atlas_update(const ScanResults *scan,
                 nd->alert_count++;
                 int sr = at_sev_rank(ids_alerts[ia].severity);
                 if (sr > nd->max_sev) nd->max_sev = sr;
-            }
-        }
-
-        /* SONAR fuzyonu */
-        for (int p = 0; p < ps_n; p++) {
-            if (strcmp(ps_sums[p].target_ip, d->ip) == 0) {
-                nd->open_ports     = ps_sums[p].open_count;
-                nd->vuln_count     = ps_sums[p].total_vulns_found;
-                nd->crit_vulns     = ps_sums[p].crit_vuln_count;
-                nd->max_cvss       = ps_sums[p].max_cvss;
-                nd->sonar_scanning = ps_sums[p].is_scanning;
-                break;
+                if (nd->top_alert_count < ATLAS_TOP_ALERTS && ids_alerts[ia].sig_name[0]) {
+                    char albl[56];
+                    snprintf(albl, sizeof(albl), "%.38s (%.10s)",
+                             ids_alerts[ia].sig_name, ids_alerts[ia].severity);
+                    int dup = 0;
+                    for (int k = 0; k < nd->top_alert_count; k++)
+                        if (strcmp(nd->top_alerts[k], albl) == 0) { dup = 1; break; }
+                    if (!dup) snprintf(nd->top_alerts[nd->top_alert_count++], 56, "%s", albl);
+                }
             }
         }
 
@@ -713,9 +1218,28 @@ void atlas_update(const ScanResults *scan,
             }
         }
         for (int o = 0; o < obs_n && nd->top_domain_count < ATLAS_TOP_DOMAINS; o++) {
-            if (strcmp(arb_obs[o].ip, d->ip) == 0 && arb_obs[o].domain[0]) {
+            if (strcmp(arb_obs[o].ip, d->ip) == 0 && arb_obs[o].domain[0] &&
+                !at_is_local_dns_noise(arb_obs[o].domain)) {
                 snprintf(nd->top_domains[nd->top_domain_count++], 64, "%.63s",
                          arb_obs[o].domain);
+            }
+        }
+
+        /* AEGIS SOAR fuzyonu */
+        nd->aegis_protected = aegis_is_protected(d->ip, d->mac,
+                                                 scan ? scan->gateway_ip : "",
+                                                 scan ? scan->local_ip : "");
+        for (int ae = 0; ae < ag_ev_n; ae++) {
+            if (strcmp(ag_events[ae].target_ip, d->ip) != 0) continue;
+            if (ag_events[ae].status == AEGIS_EV_ACTIVE) {
+                nd->aegis_active_count++;
+                if (ag_events[ae].expires_ts > wall) {
+                    int rem = (int)(ag_events[ae].expires_ts - wall);
+                    if (nd->aegis_ttl_rem_sec == 0 || rem < nd->aegis_ttl_rem_sec)
+                        nd->aegis_ttl_rem_sec = rem;
+                }
+            } else if (ag_events[ae].status == AEGIS_EV_PENDING) {
+                nd->aegis_pending_count++;
             }
         }
 
@@ -738,7 +1262,6 @@ void atlas_update(const ScanResults *scan,
             out->threat_nodes++;
     }
 
-    /* Gateway cihaz listesinde henuz yoksa (tarama ilk saniyede) sanal GW olustur */
     if (out->gw_idx < 0 && scan && scan->gateway_ip[0] &&
         out->node_count < ATLAS_MAX_NODES - ATLAS_MAX_EXT) {
         AtlasNode *gw = &out->nodes[out->node_count];
@@ -750,31 +1273,30 @@ void atlas_update(const ScanResults *scan,
         snprintf(gw->label, sizeof(gw->label), "GATEWAY");
         snprintf(gw->device_type, sizeof(gw->device_type), "Router / Ağ Geçidi");
         gw->is_gateway = 1;
+        gw->aegis_protected = 1;
         gw->kind = ATLAS_NODE_GATEWAY;
         gw->radius = 1.05f;
     }
 
-    /* 5. Dis hedefler (istege bagli uydu dugumler: siphon + arbiter gozlemleri) */
+    /* 5. Dis hedefler (siphon + arbiter birlestirilmis, rDNS/Org/GeoIP zenginlestirmeli) */
     if (show_external) {
-        /* Arbiter gozlemlerinden de dis domain ekle (henuz esnap'te yoksa) */
         for (int o = 0; o < obs_n && en < AT_EXT_CAP; o++) {
             if (!arb_obs[o].domain[0] || at_is_local_dns_noise(arb_obs[o].domain))
                 continue;
-            char k[96];
-            snprintf(k, sizeof(k), "EXT:%.88s", arb_obs[o].domain);
             int found = 0;
             for (int e = 0; e < en; e++) {
-                if (strcmp(esnap[e].key, k) == 0) {
+                if (esnap[e].domain[0] && strcmp(esnap[e].domain, arb_obs[o].domain) == 0) {
                     if (arb_obs[o].blocked) esnap[e].blocked = 1;
+                    at_ext_note_peer_port_locked(&esnap[e], arb_obs[o].ip, 0);
                     found = 1;
                     break;
                 }
             }
             if (!found) {
                 memset(&esnap[en], 0, sizeof(esnap[en]));
-                snprintf(esnap[en].key, sizeof(esnap[en].key), "%s", k);
+                snprintf(esnap[en].key, sizeof(esnap[en].key), "EXT:%.88s", arb_obs[o].domain);
                 snprintf(esnap[en].domain, sizeof(esnap[en].domain), "%.95s", arb_obs[o].domain);
-                snprintf(esnap[en].last_lan_ip, sizeof(esnap[en].last_lan_ip), "%.45s", arb_obs[o].ip);
+                at_ext_note_peer_port_locked(&esnap[en], arb_obs[o].ip, 0);
                 esnap[en].pkts = arb_obs[o].count;
                 esnap[en].bytes = arb_obs[o].count * 512;
                 esnap[en].blocked = arb_obs[o].blocked;
@@ -793,20 +1315,93 @@ void atlas_update(const ScanResults *scan,
             AtlasNode *nd = &out->nodes[out->node_count];
             int ni = out->node_count++;
             out->ext_count++;
-            snprintf(nd->key, sizeof(nd->key), "%s", esnap[i].key);
-            snprintf(nd->ip, sizeof(nd->ip), "%s",
+
+            snprintf(nd->key, sizeof(nd->key), "%.127s", esnap[i].key);
+            snprintf(nd->ip, sizeof(nd->ip), "%.45s",
                      esnap[i].ip[0] ? esnap[i].ip : esnap[i].domain);
-            snprintf(nd->label, sizeof(nd->label), "%.28s",
-                     esnap[i].domain[0] ? esnap[i].domain : esnap[i].ip);
-            snprintf(nd->device_type, sizeof(nd->device_type), "Dış Hedef / Servis");
+            snprintf(nd->resolved_domain, sizeof(nd->resolved_domain), "%.95s", esnap[i].domain);
+            snprintf(nd->dominant_proto, sizeof(nd->dominant_proto), "%.15s",
+                     esnap[i].proto[0] ? esnap[i].proto : "TLS");
+
+            /* rDNS (PTR) sonucunu esle */
+            if (esnap[i].ip[0]) {
+                for (int r = 0; r < rdn; r++) {
+                    if (strcmp(rsnap[r].ip, esnap[i].ip) == 0 && rsnap[r].state == 2) {
+                        snprintf(nd->ptr_host, sizeof(nd->ptr_host), "%.95s", rsnap[r].ptr);
+                        break;
+                    }
+                }
+                /* GeoIP / ASN sonucunu esle */
+                for (int g = 0; g < gn; g++) {
+                    if (strcmp(gsnap[g].ip, esnap[i].ip) == 0) {
+                        nd->geo_state = gsnap[g].state;
+                        snprintf(nd->geo_country, sizeof(nd->geo_country), "%.39s", gsnap[g].country);
+                        snprintf(nd->geo_city, sizeof(nd->geo_city), "%.39s", gsnap[g].city);
+                        snprintf(nd->geo_isp, sizeof(nd->geo_isp), "%.63s", gsnap[g].isp);
+                        snprintf(nd->geo_asn, sizeof(nd->geo_asn), "%.63s", gsnap[g].asn);
+                        if (gsnap[g].org[0])
+                            snprintf(nd->org_name, sizeof(nd->org_name), "%.47s", gsnap[g].org);
+                        break;
+                    }
+                }
+            }
+
+            /* Cevrimdisi organizasyon + servis siniflandirmasi */
+            if (!nd->org_name[0]) {
+                at_classify_ext_org(esnap[i].ip, nd->resolved_domain, nd->ptr_host,
+                                    nd->org_name, sizeof(nd->org_name));
+            }
+            nd->dst_port_count = esnap[i].dst_port_n;
+            for (int p = 0; p < esnap[i].dst_port_n && p < 4; p++)
+                nd->dst_ports[p] = esnap[i].dst_ports[p];
+            at_port_service_hint(nd->dst_port_count > 0 ? nd->dst_ports[0] : 0,
+                                 nd->dominant_proto, nd->service_hint, sizeof(nd->service_hint));
+
+            /* Baglanan LAN cihazlari */
+            nd->ext_lan_peer_count = esnap[i].lan_peer_n;
+            for (int lp = 0; lp < esnap[i].lan_peer_n && lp < ATLAS_EXT_PEERS; lp++)
+                snprintf(nd->ext_lan_peers[lp], MAX_IP_LEN, "%.45s", esnap[i].lan_peers[lp]);
+
+            /* 3D harita okunakli etiketi: domain > org+IP > PTR > ham IP */
+            char ldom[96], lorg[48], lptr[96], lip[MAX_IP_LEN], lsvc[32];
+            snprintf(ldom, sizeof(ldom), "%.95s", nd->resolved_domain);
+            snprintf(lorg, sizeof(lorg), "%.47s", nd->org_name);
+            snprintf(lptr, sizeof(lptr), "%.95s", nd->ptr_host);
+            snprintf(lip,  sizeof(lip),  "%.45s", nd->ip);
+            snprintf(lsvc, sizeof(lsvc), "%.31s", nd->service_hint);
+
+            if (ldom[0]) {
+                snprintf(nd->label, sizeof(nd->label), "%.32s", ldom);
+            } else if (lorg[0] && esnap[i].ip[0]) {
+                snprintf(nd->label, sizeof(nd->label), "%.18s · %.16s",
+                         lorg, esnap[i].ip);
+            } else if (lptr[0]) {
+                snprintf(nd->label, sizeof(nd->label), "%.32s", lptr);
+            } else {
+                snprintf(nd->label, sizeof(nd->label), "%.32s", lip);
+            }
+
+            snprintf(nd->device_type, sizeof(nd->device_type), "%.34s%s%.24s",
+                     lorg[0] ? lorg : "Dış Sunucu",
+                     lsvc[0] ? " · " : "", lsvc);
+
             nd->kind = ATLAS_NODE_EXTERNAL;
             nd->rx_bytes = esnap[i].bytes;
             nd->rx_pkts = esnap[i].pkts;
             nd->bps_in = esnap[i].bps;
             nd->pps = esnap[i].pps;
+            nd->last_pkt_ts = esnap[i].last_ts;
+            if (esnap[i].last_ts > 0.0) {
+                double age = now - esnap[i].last_ts;
+                if (age < 0.0) age = 0.0;
+                nd->last_seen = time(NULL) - (time_t)age;
+            }
             nd->is_blocked = esnap[i].blocked;
-            snprintf(nd->dominant_proto, sizeof(nd->dominant_proto), "%s",
-                     esnap[i].proto[0] ? esnap[i].proto : "TLS");
+            if (!nd->is_blocked && ldom[0] && arbiter_match("*", ldom, NULL))
+                nd->is_blocked = 1;
+            if (!nd->is_blocked && lip[0] && arbiter_find_rule("*", lip) >= 0)
+                nd->is_blocked = 1;
+            if (nd->is_blocked) out->blocked_nodes++;
             nd->radius = 0.52f;
 
             /* WAN <-> Dis hedef bagi */
@@ -826,7 +1421,7 @@ void atlas_update(const ScanResults *scan,
         }
     }
 
-    /* 6. Yapisal baglar: WAN <-> Gateway + LAN <-> Gateway (veya MITM hattinda Local uzerinden) */
+    /* 6. Yapisal baglar: WAN <-> Gateway + LAN <-> Gateway (MITM hattinda Local uzerinden) */
     if (out->gw_idx >= 0 && out->wan_idx >= 0) {
         int ei = at_add_edge(out, out->gw_idx, out->wan_idx, 1);
         if (ei >= 0) {
@@ -855,7 +1450,6 @@ void atlas_update(const ScanResults *scan,
         if (nd->kind == ATLAS_NODE_WAN || nd->kind == ATLAS_NODE_EXTERNAL || i == out->gw_idx)
             continue;
 
-        /* MITM hedefiyse: Cihaz <-> Ashwire Yerel <-> Gateway gorsel hattini kur */
         if (nd->is_mitm_target && out->local_idx >= 0 && i != out->local_idx) {
             int e1 = at_add_edge(out, i, out->local_idx, 1);
             if (e1 >= 0) {
@@ -915,7 +1509,7 @@ void atlas_update(const ScanResults *scan,
         }
     }
 
-    /* 8. WARDEN saldiri baglari (aktif yuksek/kritik alarm ciftleri) */
+    /* 8. WARDEN saldiri baglari */
     for (int a = 0; a < ids_alert_n; a++) {
         if (ids_alerts[a].status == IDS_ALERT_STATUS_FALSEPOS) continue;
         int sr = at_sev_rank(ids_alerts[a].severity);
@@ -932,17 +1526,14 @@ void atlas_update(const ScanResults *scan,
         }
     }
 
-    /* Komsu sayilari */
     for (int e = 0; e < out->edge_count; e++) {
         out->nodes[out->edges[e].src].peer_count++;
         out->nodes[out->edges[e].dst].peer_count++;
     }
 
-    /* 9. 3D yerlesim hedeflerini hesapla (ORBIT / TIERS / FORCE) */
-    int lan_list[ATLAS_MAX_NODES];
-    int lan_n = 0;
-    int ext_list[ATLAS_MAX_EXT];
-    int ext_n = 0;
+    /* 9. 3D yerlesim hedeflerini hesapla */
+    int lan_list[ATLAS_MAX_NODES], lan_n = 0;
+    int ext_list[ATLAS_MAX_EXT], ext_n = 0;
 
     for (int i = 0; i < out->node_count; i++) {
         AtlasNode *nd = &out->nodes[i];
@@ -961,22 +1552,18 @@ void atlas_update(const ScanResults *scan,
         }
     }
 
-    /* Dis hedef uydulari WAN etrafinda yorungede */
     for (int k = 0; k < ext_n; k++) {
         AtlasNode *nd = &out->nodes[ext_list[k]];
         float ang = (float)k * (2.0f * (float)M_PI / (float)(ext_n > 0 ? ext_n : 1)) + 0.35f;
-        float rad = (ext_n <= 6) ? 3.8f : 4.8f;
+        float rad = (ext_n <= 6) ? 3.8f : 4.9f;
         float wy  = (layout == ATLAS_LAYOUT_TIERS) ? 6.6f : 6.1f;
         nd->tx = cosf(ang) * rad;
         nd->ty = wy + 0.45f * sinf(ang * 2.0f);
         nd->tz = sinf(ang) * rad;
     }
 
-    /* LAN dugum yerlesimi */
     if (layout == ATLAS_LAYOUT_ORBIT || layout == ATLAS_LAYOUT_FORCE) {
-        /* Yerel cihaz on-merkez komuta noktasinda, digerleri duzenli halkalarda */
-        int others[ATLAS_MAX_NODES];
-        int on = 0;
+        int others[ATLAS_MAX_NODES], on = 0;
         for (int k = 0; k < lan_n; k++) {
             int ni = lan_list[k];
             if (ni == out->local_idx) {
@@ -993,41 +1580,33 @@ void atlas_update(const ScanResults *scan,
             int ring = (k < inner_cap) ? 0 : 1;
             int ring_cnt = (ring == 0) ? inner_cap : (on - inner_cap);
             int idx_in_ring = (ring == 0) ? k : (k - inner_cap);
-            float base_r = (ring == 0)
-                               ? (ring_cnt <= 5 ? 5.8f : 7.0f)
-                               : 10.6f;
-            /* Yerel dugum z=+4.6'da oldugu icin aciyi simetrik dagit */
-            float span = 2.0f * (float)M_PI;
+            float base_r = (ring == 0) ? (ring_cnt <= 5 ? 5.8f : 7.0f) : 10.6f;
             float offset = (ring == 0) ? -(float)M_PI * 0.5f : -(float)M_PI * 0.5f + 0.28f;
-            float ang = offset + ((float)idx_in_ring + 0.5f) * (span / (float)(ring_cnt > 0 ? ring_cnt : 1));
-            /* Yerel dugumle (ang ~ +pi/2) cakismayi onle */
+            float ang = offset + ((float)idx_in_ring + 0.5f) *
+                                     (2.0f * (float)M_PI / (float)(ring_cnt > 0 ? ring_cnt : 1));
             if (ring == 0 && out->local_idx >= 0) {
                 float lx = cosf(ang) * base_r;
                 float lz = sinf(ang) * base_r;
                 if (fabsf(lx) < 1.6f && lz > 3.0f) base_r += 2.2f;
             }
             nd->tx = cosf(ang) * base_r;
-            nd->ty = (nd->kind == ATLAS_NODE_CAMERA) ? 0.55f : 0.0f;
+            nd->ty = (nd->kind == ATLAS_NODE_SERVER) ? 0.25f : 0.0f;
             nd->tz = sinf(ang) * base_r;
         }
     } else {
-        /* ATLAS_LAYOUT_TIERS: Rol gruplarina gore duzenli mimari dizilim */
         int buckets[4][ATLAS_MAX_NODES];
         int bcnt[4] = {0, 0, 0, 0};
         for (int k = 0; k < lan_n; k++) {
             int ni = lan_list[k];
             AtlasNode *nd = &out->nodes[ni];
             if (ni == out->local_idx) {
-                nd->tx = 3.2f;
-                nd->ty = 2.6f;
-                nd->tz = 1.6f;
+                nd->tx = 3.2f; nd->ty = 2.6f; nd->tz = 1.6f;
                 continue;
             }
-            int b = 0;
-            if (nd->kind == ATLAS_NODE_PC)          b = 0;
-            else if (nd->kind == ATLAS_NODE_MOBILE) b = 1;
-            else if (nd->kind == ATLAS_NODE_CAMERA) b = 2;
-            else                                    b = 3;
+            int b = 3;
+            if (nd->kind == ATLAS_NODE_SERVER)      b = 0;
+            else if (nd->kind == ATLAS_NODE_PC)     b = 1;
+            else if (nd->kind == ATLAS_NODE_MOBILE) b = 2;
             buckets[b][bcnt[b]++] = ni;
         }
         static const float row_z[4] = { -4.6f, -1.2f, 2.2f, 5.6f };
@@ -1038,13 +1617,13 @@ void atlas_update(const ScanResults *scan,
                 float spacing = 2.65f;
                 float start_x = -0.5f * (float)(n - 1) * spacing;
                 nd->tx = start_x + (float)j * spacing;
-                nd->ty = (b == 2) ? 0.45f : 0.0f;
+                nd->ty = (b == 0) ? 0.25f : 0.0f;
                 nd->tz = row_z[b];
             }
         }
     }
 
-    /* 10. Pozisyon onbellegini yukle + yay/kuvvet fizigi uygula */
+    /* 10. Pozisyon onbellegi + yumusak yay / kuvvet fizigi */
     for (int i = 0; i < out->node_count; i++) {
         AtlasNode *nd = &out->nodes[i];
         AtPosCache *pc = at_pos_find_or_add(nd->key, nd->tx, nd->ty, nd->tz);
@@ -1057,7 +1636,6 @@ void atlas_update(const ScanResults *scan,
     }
 
     if (layout == ATLAS_LAYOUT_FORCE) {
-        /* Kuvvet tabanli gevsetme: itme + kenar cekimi + merkeze hafif yay */
         for (int i = 0; i < out->node_count; i++) {
             AtlasNode *a = &out->nodes[i];
             if (a->kind == ATLAS_NODE_WAN || a->kind == ATLAS_NODE_EXTERNAL || i == out->gw_idx)
@@ -1068,8 +1646,7 @@ void atlas_update(const ScanResults *scan,
                 if (i == j) continue;
                 AtlasNode *b = &out->nodes[j];
                 if (b->kind == ATLAS_NODE_WAN || b->kind == ATLAS_NODE_EXTERNAL) continue;
-                float dx = a->x - b->x;
-                float dz = a->z - b->z;
+                float dx = a->x - b->x, dz = a->z - b->z;
                 float d2 = dx * dx + dz * dz + 0.25f;
                 if (d2 < 36.0f) {
                     float f = 14.0f / d2;
@@ -1086,11 +1663,9 @@ void atlas_update(const ScanResults *scan,
             float r2 = a->x * a->x + a->z * a->z;
             if (r2 > 14.0f * 14.0f) {
                 float sc = 14.0f / sqrtf(r2);
-                a->x *= sc;
-                a->z *= sc;
+                a->x *= sc; a->z *= sc;
             }
         }
-        /* WAN, GW ve uydular hedefe yumusak gider */
         for (int i = 0; i < out->node_count; i++) {
             AtlasNode *a = &out->nodes[i];
             if (a->kind == ATLAS_NODE_WAN || a->kind == ATLAS_NODE_EXTERNAL || i == out->gw_idx) {
@@ -1107,9 +1682,7 @@ void atlas_update(const ScanResults *scan,
             a->x += (a->tx - a->x) * k;
             a->y += (a->ty - a->y) * k;
             a->z += (a->tz - a->z) * k;
-            a->vx *= 0.7f;
-            a->vy *= 0.7f;
-            a->vz *= 0.7f;
+            a->vx *= 0.7f; a->vy *= 0.7f; a->vz *= 0.7f;
         }
     }
 
@@ -1122,7 +1695,7 @@ void atlas_update(const ScanResults *scan,
         }
     }
 
-    /* 11. Canli paket nabizlarini guncelle + yenilerini ekle */
+    /* 11. Canli paket nabizlari */
     for (int i = 0; i < ATLAS_MAX_PULSES; i++) {
         if (!g_live_pulses[i].active) continue;
         g_live_pulses[i].t += g_live_pulses[i].speed * dt;
@@ -1137,11 +1710,8 @@ void atlas_update(const ScanResults *scan,
         int s = at_find_node(out, qsnap[q].src_key);
         int d = at_find_node(out, qsnap[q].dst_key);
         if (s < 0 || d < 0 || s == d) continue;
-        /* Eger LAN -> WAN ise ve Gateway varsa, once Gateway'e veya MITM ise Local'a akis */
         if (d == out->wan_idx && out->gw_idx >= 0 && s != out->gw_idx) {
-            int hop = (out->nodes[s].is_mitm_target && out->local_idx >= 0)
-                          ? out->local_idx : out->gw_idx;
-            d = hop;
+            d = (out->nodes[s].is_mitm_target && out->local_idx >= 0) ? out->local_idx : out->gw_idx;
         } else if (s == out->wan_idx && out->gw_idx >= 0 && d != out->gw_idx) {
             s = out->gw_idx;
         }
@@ -1162,7 +1732,6 @@ void atlas_update(const ScanResults *scan,
         }
     }
 
-    /* Saldiri baglarinda ve aktif MITM/GW hattinda nabiz canliligi */
     if (now - g_ambient_ts >= 0.45 && out->edge_count > 0) {
         g_ambient_ts = now;
         for (int e = 0; e < out->edge_count; e++) {
@@ -1186,9 +1755,7 @@ void atlas_update(const ScanResults *scan,
 
     out->pulse_count = 0;
     for (int i = 0; i < ATLAS_MAX_PULSES; i++) {
-        if (g_live_pulses[i].active) {
-            out->pulses[out->pulse_count++] = g_live_pulses[i];
-        }
+        if (g_live_pulses[i].active) out->pulses[out->pulse_count++] = g_live_pulses[i];
     }
 }
 
@@ -1215,7 +1782,7 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
     int n = 0;
     for (int i = 0; i < g_at_host_n && n < max_count; i++) {
         if (now - g_at_hosts[i].last_ts > 15.0) continue;
-        snprintf(out[n].ip, sizeof(out[n].ip), "%s", g_at_hosts[i].ip);
+        snprintf(out[n].ip, sizeof(out[n].ip), "%.45s", g_at_hosts[i].ip);
         out[n].bps_out = g_at_hosts[i].bps_out;
         out[n].bps_in  = g_at_hosts[i].bps_in;
         out[n].pps     = g_at_hosts[i].pps;

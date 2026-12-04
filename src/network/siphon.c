@@ -697,24 +697,23 @@ static void dissect_dns(PacketRecord *pkt, const u_char *data, int len, int base
     int opcode = (flags >> 11) & 0xF;
     int rcode = flags & 0xF;
 
-    /* İlk sorgu adını çözmeye çalış */
+    /* İlk sorgu adını çözmeye çalış (hem Query hem Response için) */
     char qname[256] = "?";
     int qname_off = -1;
-    if (!is_resp && len > 12) {
+    if (qdcount > 0 && len > 12) {
         qname_off = parse_dns_name(qname, sizeof(qname), data, 12, len);
     }
 
     /* Arbiter: yapısal alan adı + sinkhole için ham DNS mesajı */
-    if (!is_resp && qdcount > 0) {
-        char dom[MAX_DOMAIN_LEN];
-        strncpy(dom, qname, sizeof(dom) - 1);
-        dom[sizeof(dom) - 1] = '\0';
+    char dom[MAX_DOMAIN_LEN] = "";
+    if (qdcount > 0 && qname[0] && strcmp(qname, "?") != 0) {
+        snprintf(dom, sizeof(dom), "%.159s", qname);
         domain_normalize(dom);
-        if (dom[0] && strcmp(dom, "?") != 0) {
-            strncpy(pkt->app_domain, dom, MAX_DOMAIN_LEN - 1);
-            pkt->app_domain[MAX_DOMAIN_LEN - 1] = '\0';
-            pkt->domain_kind = DOMAIN_KIND_DNS;
-        }
+    }
+    if (!is_resp && dom[0]) {
+        strncpy(pkt->app_domain, dom, MAX_DOMAIN_LEN - 1);
+        pkt->app_domain[MAX_DOMAIN_LEN - 1] = '\0';
+        pkt->domain_kind = DOMAIN_KIND_DNS;
     }
     if (!is_resp && qname_off > 0) {
         int msg_len = qname_off + 4;   /* qname sonu + qtype + qclass */
@@ -723,6 +722,33 @@ static void dissect_dns(PacketRecord *pkt, const u_char *data, int len, int base
         if (msg_len > 12) {
             memcpy(pkt->dns_msg, data, msg_len);
             pkt->dns_msg_len = msg_len;
+        }
+    }
+
+    /* Pasif DNS Response A-kaydi ogrenimi -> ATLAS IP<->Domain tablosu */
+    if (is_resp && ancount > 0 && qname_off > 0 && dom[0]) {
+        int off = qname_off + 4;
+        for (int q = 1; q < qdcount && off < len; q++) {
+            char skip_q[64];
+            off = parse_dns_name(skip_q, sizeof(skip_q), data, off, len) + 4;
+        }
+        int max_ans = ancount < 16 ? ancount : 16;
+        for (int a = 0; a < max_ans && off + 10 < len; a++) {
+            char rr_name[64];
+            off = parse_dns_name(rr_name, sizeof(rr_name), data, off, len);
+            if (off + 10 > len) break;
+            int rtype  = (data[off] << 8) | data[off + 1];
+            int rclass = (data[off + 2] << 8) | data[off + 3];
+            int rdlen  = (data[off + 8] << 8) | data[off + 9];
+            off += 10;
+            if (off + rdlen > len) break;
+            if (rtype == 1 && rclass == 1 && rdlen == 4) {
+                char ip4[32];
+                snprintf(ip4, sizeof(ip4), "%u.%u.%u.%u",
+                         data[off], data[off + 1], data[off + 2], data[off + 3]);
+                atlas_note_dns_answer(dom, ip4);
+            }
+            off += rdlen;
         }
     }
 

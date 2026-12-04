@@ -276,17 +276,56 @@ static int sp_parse_http(const char *resp, ServiceProbeResult *o) {
 
     char v[192];
     if (sp_header_value(resp, "Server", v, sizeof(v))) {
-        sp_product_token(v, o->product, sizeof(o->product),
-                         o->version, sizeof(o->version));
+        /* "Jetty(9.4.53.v20231009)" gibi parantez içi sürüm biçimi */
+        const char *lp = strchr(v, '(');
+        const char *rp = lp ? strchr(lp + 1, ')') : NULL;
+        if (lp && rp && lp > v && isdigit((unsigned char)lp[1]) &&
+            !strchr(v, '/')) {
+            size_t pn = (size_t)(lp - v);
+            if (pn >= sizeof(o->product)) pn = sizeof(o->product) - 1;
+            memcpy(o->product, v, pn);
+            o->product[pn] = '\0';
+            sp_trim(o->product);
+            size_t vn = (size_t)(rp - lp - 1);
+            if (vn >= sizeof(o->version)) vn = sizeof(o->version) - 1;
+            memcpy(o->version, lp + 1, vn);
+            o->version[vn] = '\0';
+            sp_trim(o->version);
+        } else {
+            sp_product_token(v, o->product, sizeof(o->product),
+                             o->version, sizeof(o->version));
+        }
         if (!o->product[0]) sp_copy(o->product, sizeof(o->product), v);
         if (sp_contains_ci(v, "ubuntu")) sp_copy(o->os_hint, sizeof(o->os_hint), "Ubuntu");
         else if (sp_contains_ci(v, "debian")) sp_copy(o->os_hint, sizeof(o->os_hint), "Debian");
         else if (sp_contains_ci(v, "centos")) sp_copy(o->os_hint, sizeof(o->os_hint), "CentOS");
         else if (sp_contains_ci(v, "win")) sp_copy(o->os_hint, sizeof(o->os_hint), "Windows");
+
+        /* Server başlığında ek OpenSSL/... veya PHP/... bileşeni varsa info'ya taşı */
+        const char *extra = strcasestr(v, "OpenSSL/");
+        if (!extra) extra = strcasestr(v, "PHP/");
+        if (extra && !o->info[0]) {
+            char tok[64];
+            size_t ti = 0;
+            while (extra[ti] && extra[ti] != ' ' && extra[ti] != '\t' &&
+                   extra[ti] != ';' && ti + 1 < sizeof(tok)) {
+                tok[ti] = extra[ti];
+                ti++;
+            }
+            tok[ti] = '\0';
+            sp_copy(o->info, sizeof(o->info), tok);
+        }
+    }
+    if (sp_header_value(resp, "X-Jenkins", v, sizeof(v))) {
+        sp_copy(o->product, sizeof(o->product), "Jenkins");
+        sp_copy(o->version, sizeof(o->version), v);
     }
     if (sp_header_value(resp, "X-Powered-By", v, sizeof(v))) {
         char tmp[SP_MAX_INFO];
-        snprintf(tmp, sizeof(tmp), "X-Powered-By: %.120s", v);
+        if (o->info[0])
+            snprintf(tmp, sizeof(tmp), "%.60s · X-Powered-By: %.80s", o->info, v);
+        else
+            snprintf(tmp, sizeof(tmp), "X-Powered-By: %.120s", v);
         sp_copy(o->info, sizeof(o->info), tmp);
     }
     if (sp_header_value(resp, "X-AspNet-Version", v, sizeof(v))) {
@@ -913,6 +952,25 @@ static int sp_generic_banner(const char *b, ServiceProbeResult *o) {
     if (strncmp(b, "AMQP", 4) == 0) {
         sp_copy(o->service, sizeof(o->service), "amqp");
         sp_copy(o->product, sizeof(o->product), "RabbitMQ/AMQP");
+        o->probes_matched++;
+        return 1;
+    }
+
+    if (strncmp(b, "@RSYNCD:", 8) == 0) {
+        sp_copy(o->service, sizeof(o->service), "rsync");
+        sp_copy(o->product, sizeof(o->product), "rsyncd");
+        const char *v = b + 8;
+        while (*v == ' ' || *v == '\t') v++;
+        if (isdigit((unsigned char)*v)) {
+            char rv[32];
+            size_t ri = 0;
+            while (v[ri] && !isspace((unsigned char)v[ri]) && ri + 1 < sizeof(rv)) {
+                rv[ri] = v[ri];
+                ri++;
+            }
+            rv[ri] = '\0';
+            snprintf(o->info, sizeof(o->info), "RSYNCD proto %s", rv);
+        }
         o->probes_matched++;
         return 1;
     }

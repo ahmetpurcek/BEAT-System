@@ -19,6 +19,7 @@
  */
 #include "sonar.h"
 #include "service_probe.h"
+#include "cve_db.h"
 #include "utils.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -904,79 +905,7 @@ static const SvcEntry g_services[] = {
     {0, NULL, NULL, 0}
 };
 
-/* ========== Zafiyet veritabanı (built-in) ========== */
-typedef struct {
-    const char *service;
-    const char *version_pattern;  /* basit versiyon eşleme, NULL=her versiyon */
-    const char *cve;
-    const char *desc;
-    const char *severity;
-    const char *recommendation;
-} VulnDBEntry;
-
-static const VulnDBEntry g_vulndb[] = {
-    /* SSH */
-    {"ssh", "7.2",        "CVE-2016-6210", "OpenSSH Username Enumeration (timing attack)", "MEDIUM", "Upgrade to 7.3+"},
-    {"ssh", "7.2p2",      "CVE-2016-8858", "OpenSSH DoS via crafted packet", "MEDIUM", "Upgrade to 7.3+"},
-    {"ssh", "1.0-4.3",    "CVE-2015-8325", "PAM auth bypass in OpenSSH", "HIGH", "Update OpenSSH to latest"},
-    {"ssh", "5.0-7.0",    "CVE-2018-15919", "SSH username enumeration via auth timeout", "MEDIUM", "Upgrade or restrict auth attempts"},
-    {"ssh", "1.0-7.9",    "CVE-2024-6387", "regreSSHion: RCE via signal handler race condition (glibc-based)", "CRITICAL", "Patch immediately to 8.7p1 or later"},
-    {"ssh", "1.0-8.5",    "CVE-2023-48795", "Terrapin: SSH channel integrity bypass via sequence number manipulation", "HIGH", "Upgrade to 9.6+"},
-    {"ssh", "7.0-8.9",    "CVE-2023-38408", "OpenSSH RCE via forwarded SSH agent", "CRITICAL", "Upgrade to 9.3+"},
-    /* FTP */
-    {"ftp", "2.3.4",      "CVE-2011-0762", "vsftpd 2.3.4 backdoor (port 6200)", "CRITICAL", "Upgrade vsftpd immediately"},
-    {"ftp","1.0-2.1",     "CVE-2019-17496", "FTP protocol negotiation bypass", "MEDIUM", "Upgrade FTP server"},
-    {"ftp","1.0-3.0",     "CVE-2020-8285", "FTP command injection via filenames", "MEDIUM", "Sanitize filename inputs"},
-    /* HTTP */
-    {"http", "1.0-2.2",   "CVE-2021-41773", "Apache Path Traversal (2.4.49)", "CRITICAL", "Update Apache to 2.4.51+"},
-    {"http", "2.4.49",    "CVE-2021-41773", "Apache HTTP Server 2.4.49 path traversal", "CRITICAL", "Upgrade to 2.4.51"},
-    {"http", "2.4.50",    "CVE-2021-42013", "Apache HTTP Server 2.4.50 path traversal + RCE", "CRITICAL", "Upgrade to 2.4.51+"},
-    {"http", "1.0-2.2",   "CVE-2023-25690", "Apache mod_proxy HTTP request smuggling", "HIGH", "Update Apache"},
-    {"http", "1.0-2.2",   "CVE-2023-27522", "Apache HTTP Server HTTP Response Splitting", "MEDIUM", "Update to 2.4.56+"},
-    {"http", "1.0-2.2",   "CVE-2024-24795", "Apache HTTP Server HTTP/2 CONTINUATION flood DoS", "HIGH", "Update to 2.4.59+"},
-    {"https", "1.0-2.2",  "CVE-2024-24795", "Apache HTTP Server HTTP/2 CONTINUATION flood DoS", "HIGH", "Update to 2.4.59+"},
-    /* SMB */
-    {"smb", "1.0-3.1",    "CVE-2017-0144", "EternalBlue SMBv1 RCE (WannaCry)", "CRITICAL", "Disable SMBv1, apply MS17-010"},
-    {"smb", "1.0-3.1",    "CVE-2020-0796", "SMBv3 Ghost (SMBleedingGhost)", "CRITICAL", "Apply KB4551762 or disable SMBv3"},
-    {"smb", "3.1.1",      "CVE-2021-44142", "Samba vfs_fruit info leak", "HIGH", "Update Samba to 4.13.14+"},
-    {"smb", "3.0-4.9",    "CVE-2022-32742", "Samba AD DC certificate overwrite", "HIGH", "Update Samba to 4.13.13+"},
-    {"microsoft-ds", "5.0-10.0","CVE-2021-1678", "Windows print spooler RCE (PrintNightmare)", "CRITICAL", "Patch KB5004945"},
-    {"microsoft-ds", "6.0-10.0","CVE-2021-34527", "PrintNightmare RCE via spooler", "CRITICAL", "Apply KB5004945 or stop Spooler"},
-    /* MySQL */
-    {"mysql", "5.0-5.7",  "CVE-2012-2122", "MySQL auth bypass (password check memcmp bug)", "HIGH", "Upgrade MySQL to 5.1.63, 5.5.25"},
-    {"mysql", "5.6-5.7",  "CVE-2016-6662", "MySQL RCE via my.cnf injection", "HIGH", "Upgrade to 5.7.16+"},
-    {"mysql", "5.6-8.0",  "CVE-2023-22102", "MySQL unspecified RCE via Oracle Critical Patch", "HIGH", "Apply latest CPU"},
-    /* RDP */
-    {"rdp", "6.0-10.0",   "CVE-2019-0708", "BlueKeep RCE (MS12-020)", "CRITICAL", "Apply KB4507459"},
-    {"rdp", "6.0-10.0",   "CVE-2020-0610", "RDP denial of service", "MEDIUM", "Apply Windows Update"},
-    {"rdp", "5.0-10.0",   "CVE-2024-38077", "RDP RCE (MadLicense)", "CRITICAL", "Apply August 2024 patches"},
-    /* DNS */
-    {"dns", "9.0-9.8",    "CVE-2015-5477", "BIND TKEY DoS", "HIGH", "Upgrade BIND to 9.9.7-P2+"},
-    {"dns", "9.0-9.9",    "CVE-2016-2776", "BIND assertion failure DoS", "HIGH", "Upgrade BIND"},
-    {"dns", "9.0-9.11",   "CVE-2021-25214", "BIND SIG(0) DoS", "HIGH", "Upgrade to 9.11.28+"},
-    {"dns", "9.0-9.18",   "CVE-2023-3341", "BIND 9 stream TCP DoS", "MEDIUM", "Upgrade to 9.18.20+"},
-    /* Redis */
-    {"redis", "2.0-5.0",  "CVE-2015-4335", "Redis config SET command injection", "HIGH", "Upgrade or restrict config cmd"},
-    {"redis", "2.0-6.0",  "CVE-2019-12075", "Redis Lua sandbox escape", "CRITICAL", "Upgrade Redis to 5.0.7+"},
-    {"redis", "3.0-7.0",  "CVE-2021-32675", "Redis ACL user privilege escalation", "HIGH", "Upgrade to 6.2.6+"},
-    /* Elasticsearch */
-    {"elastic", "1.0-1.7", "CVE-2014-3120", "ES remote code execution via MVEL", "CRITICAL", "Upgrade to 1.7.1+"},
-    {"elastic", "5.0-5.5", "CVE-2017-8443", "ES privilege escalation", "HIGH", "Upgrade to 6.8.0+"},
-    {"elastic", "6.0-7.10","CVE-2021-22145", "ES improper authentication", "MEDIUM", "Upgrade to 7.10.1+"},
-    /* MongoDB */
-    {"mongodb", "2.0-3.0", "CVE-2013-1892", "MongoDB auth bypass", "CRITICAL", "Upgrade to 2.4.1+"},
-    {"mongodb", "3.0-4.0", "CVE-2018-16763", "MongoDB unauthorized access", "HIGH", "Enable auth + upgrade"},
-    {"mongodb", "3.0-5.0", "CVE-2021-32039", "MongoDB DoS via crafted query", "MEDIUM", "Upgrade to 4.4.6+"},
-    /* Jenkins */
-    {"http-alt", "2.0-2.440", "CVE-2024-23897", "Jenkins CLI arbitrary file read", "CRITICAL", "Upgrade Jenkins to 2.442+"},
-    {"http-alt", "2.0-2.440", "CVE-2023-27905", "Jenkins XSS via input fields", "MEDIUM", "Update Jenkins"},
-    {"http-alt", "2.0-2.440", "CVE-2024-43044", "Jenkins RCE via agent connection", "CRITICAL", "Upgrade to 2.479+"},
-    /* Tomcat */
-    {"http-alt", "7.0-9.0", "CVE-2017-12617", "Apache Tomcat PUT JSP upload RCE", "CRITICAL", "Disable PUT or upgrade"},
-    {"http-alt", "7.0-9.0", "CVE-2020-1938", "Ghostcat: Tomcat AJP file read", "CRITICAL", "Disable AJP or upgrade"},
-    {"http-alt", "8.0-9.0", "CVE-2021-41079", "Tomcat HTTP/2 DoS", "MEDIUM", "Upgrade Tomcat"},
-    {NULL, NULL, NULL, NULL, NULL, NULL}
-};
+/* Offline CVE veritabanı artık src/sonar/cve_db.c + assets/cve_db.tsv modülündedir. */
 
 /* ============================================================
  *  YENİ TARAMA MOTORU
@@ -1228,23 +1157,40 @@ const char *portscan_guess_os(int ttl) {
     return "Bilinmiyor";
 }
 
+int portscan_lookup_vulns_ex(const char *product, const char *service,
+                             const char *version, const char *extra_info,
+                             VulnerabilityNote *out, int max_vulns) {
+    return cve_db_match(product, service, version, extra_info, out, max_vulns);
+}
+
 int portscan_lookup_vulns(const char *service, const char *version,
                           VulnerabilityNote *out, int max_vulns) {
-    if (!service || !out || max_vulns <= 0) return 0;
-    int found = 0;
-    for (int i = 0; g_vulndb[i].service != NULL && found < max_vulns; i++) {
-        if (strcasecmp(g_vulndb[i].service, service) != 0) continue;
-        int match = (g_vulndb[i].version_pattern == NULL) ? 1
-                    : (version && version[0] &&
-                       strstr(version, g_vulndb[i].version_pattern) != NULL);
-        if (!match) continue;
-        strncpy(out[found].cve_id,         g_vulndb[i].cve,            sizeof(out[found].cve_id) - 1);
-        strncpy(out[found].description,    g_vulndb[i].desc,           sizeof(out[found].description) - 1);
-        strncpy(out[found].severity,       g_vulndb[i].severity,       sizeof(out[found].severity) - 1);
-        strncpy(out[found].recommendation, g_vulndb[i].recommendation, sizeof(out[found].recommendation) - 1);
-        found++;
+    return cve_db_match(service, service, version, NULL, out, max_vulns);
+}
+
+static void _recalc_vuln_stats_locked(PortScanResults *d) {
+    d->total_vulns_found = 0;
+    d->vuln_ports_count  = 0;
+    d->crit_vuln_count   = 0;
+    d->high_vuln_count   = 0;
+    d->med_vuln_count    = 0;
+    d->low_vuln_count    = 0;
+    d->max_cvss          = 0.0f;
+
+    for (int i = 0; i < d->ports_count; i++) {
+        const PortResult *p = &d->ports[i];
+        if (p->vuln_count <= 0) continue;
+        d->vuln_ports_count++;
+        d->total_vulns_found += p->vuln_count;
+        for (int j = 0; j < p->vuln_count; j++) {
+            const VulnerabilityNote *v = &p->vulns[j];
+            if (v->cvss > d->max_cvss) d->max_cvss = v->cvss;
+            if (strcmp(v->severity, "CRITICAL") == 0)      d->crit_vuln_count++;
+            else if (strcmp(v->severity, "HIGH") == 0)     d->high_vuln_count++;
+            else if (strcmp(v->severity, "MEDIUM") == 0)   d->med_vuln_count++;
+            else                                           d->low_vuln_count++;
+        }
     }
-    return found;
 }
 
 const char *portscan_type_name(PortScanType type) {
@@ -1657,6 +1603,7 @@ static void _record_probe(PsWorker *w, int port, const PortResult *pr, int statu
             d->ports[d->ports_count].port = port;
             d->ports[d->ports_count].status = (PortStatus)status;
             d->ports_count++;
+            if (pr->vuln_count > 0) _recalc_vuln_stats_locked(d);
         } else {
             d->results_overflow++;
         }
@@ -2230,19 +2177,49 @@ static void _sanitize_banner(char *s) {
 static void _extract_product(const char *banner, PortResult *pr) {
     const char *p;
     if ((p = strstr(banner, "SSH-")) != NULL) {
-        snprintf(pr->product, sizeof(pr->product), "%.60s", p);
-        const char *v = p + 4;
-        const char *sep = strchr(v, ' ');
-        if (sep && sep > v) {
-            size_t n = (size_t)(sep - v);
-            if (n >= sizeof(pr->version)) n = sizeof(pr->version) - 1;
-            memcpy(pr->version, v, n);
-            pr->version[n] = '\0';
+        /* "SSH-2.0-OpenSSH_8.9p1 Ubuntu-..." -> product="OpenSSH", version="8.9p1" */
+        const char *d1 = strchr(p, '-');
+        const char *d2 = d1 ? strchr(d1 + 1, '-') : NULL;
+        if (d2 && d2[1]) {
+            const char *soft = d2 + 1;
+            const char *sep = strchr(soft, ' ');
+            size_t n = sep ? (size_t)(sep - soft) : strlen(soft);
+            char sw[96];
+            if (n >= sizeof(sw)) n = sizeof(sw) - 1;
+            memcpy(sw, soft, n);
+            sw[n] = '\0';
+            char *us = strrchr(sw, '_');
+            if (us && us > sw && isdigit((unsigned char)us[1])) {
+                *us = '\0';
+                snprintf(pr->product, sizeof(pr->product), "%.63s", sw);
+                snprintf(pr->version, sizeof(pr->version), "%.47s", us + 1);
+            } else {
+                snprintf(pr->product, sizeof(pr->product), "%.63s", sw);
+            }
+        } else {
+            snprintf(pr->product, sizeof(pr->product), "%.60s", p);
         }
-    } else if ((p = strstr(banner, "220 ")) != NULL) {
+    } else if ((p = strcasestr(banner, "Server:")) != NULL) {
+        const char *v = p + 7;
+        while (*v == ' ' || *v == '\t') v++;
+        const char *e = v;
+        while (*e && *e != ' ' && *e != '\t' && *e != '(' && *e != ';') e++;
+        char tok[96];
+        size_t n = (size_t)(e - v);
+        if (n >= sizeof(tok)) n = sizeof(tok) - 1;
+        memcpy(tok, v, n);
+        tok[n] = '\0';
+        char *slash = strchr(tok, '/');
+        if (slash && slash > tok && isdigit((unsigned char)slash[1])) {
+            *slash = '\0';
+            snprintf(pr->product, sizeof(pr->product), "%.63s", tok);
+            snprintf(pr->version, sizeof(pr->version), "%.47s", slash + 1);
+        } else {
+            snprintf(pr->product, sizeof(pr->product), "%.63s", tok);
+        }
+    } else if ((p = strstr(banner, "220 ")) != NULL ||
+               (p = strstr(banner, "220-")) != NULL) {
         snprintf(pr->product, sizeof(pr->product), "%.60s", p + 4);
-    } else if ((p = strstr(banner, "Server:")) != NULL) {
-        snprintf(pr->product, sizeof(pr->product), "%.60s", p + 7);
     } else if (banner[0]) {
         snprintf(pr->product, sizeof(pr->product), "%.60s", banner);
     }
@@ -2953,8 +2930,9 @@ static void *_worker(void *arg) {
         if (st < 0) break;   /* iptal */
 
         if (st == PORT_OPEN)
-            pr.vuln_count = portscan_lookup_vulns(pr.service, pr.version,
-                                                  pr.vulns, 8);
+            pr.vuln_count = portscan_lookup_vulns_ex(pr.product, pr.service,
+                                                     pr.version, pr.info,
+                                                     pr.vulns, PS_MAX_PORT_VULNS);
 
         _record_probe(w, port, &pr, st);
     }
@@ -3047,9 +3025,11 @@ static void *_version_worker(void *arg) {
             p->is_ssl = sp.is_ssl ? 1 : 0;
             if (sp.is_auth_required) p->is_auth_required = 1;
             p->version_confidence = sp.confidence;
-            p->vuln_count = portscan_lookup_vulns(p->service, p->version,
-                                                  p->vulns, 8);
+            p->vuln_count = portscan_lookup_vulns_ex(p->product, p->service,
+                                                     p->version, p->info,
+                                                     p->vulns, PS_MAX_PORT_VULNS);
             if (sp.version[0]) d->version_detected++;
+            _recalc_vuln_stats_locked(d);
             d->generation++;
         }
         platform_mutex_unlock(&c->rec->lock);
@@ -3116,9 +3096,7 @@ static void _run_version_phase(PsTargetRecord *r, int timeout_ms, int nthreads) 
 
     platform_mutex_lock(&r->lock);
     d->versioning = 0;
-    d->total_vulns_found = 0;
-    for (int i = 0; i < d->ports_count; i++)
-        d->total_vulns_found += d->ports[i].vuln_count;
+    _recalc_vuln_stats_locked(d);
     d->generation++;
     platform_mutex_unlock(&r->lock);
 }
@@ -3242,9 +3220,7 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
     d->scan_complete = 1;
     d->cancelled     = (atomic_load(&r->cancel) ||
                         atomic_load(&g_session_cancel)) ? 1 : 0;
-    d->total_vulns_found = 0;
-    for (int i = 0; i < d->ports_count; i++)
-        d->total_vulns_found += d->ports[i].vuln_count;
+    _recalc_vuln_stats_locked(d);
     d->generation++;
     platform_mutex_unlock(&r->lock);
 }
@@ -3441,6 +3417,7 @@ void portscan_init(void) {
     if (g_initialized) return;
     platform_mutex_init(&g_cfg_lock);
     platform_mutex_init(&g_targets_lock);
+    cve_db_init();
     g_stealth = (StealthConfig)STEALTH_CONFIG_DEFAULT;
     g_targets = NULL;
     g_target_count = 0;
@@ -3467,9 +3444,36 @@ void portscan_cleanup(void) {
     _free_targets_locked();
     platform_mutex_unlock(&g_targets_lock);
 
+    cve_db_cleanup();
     platform_mutex_destroy(&g_targets_lock);
     platform_mutex_destroy(&g_cfg_lock);
     g_initialized = 0;
+}
+
+int portscan_recheck_vulns(void) {
+    if (!g_initialized) return 0;
+    int total = 0;
+    platform_mutex_lock(&g_targets_lock);
+    for (PsTargetRecord *r = g_targets; r; r = r->next) {
+        platform_mutex_lock(&r->lock);
+        PortScanResults *d = &r->data;
+        for (int i = 0; i < d->ports_count; i++) {
+            PortResult *p = &d->ports[i];
+            if (p->status == PORT_OPEN) {
+                p->vuln_count = portscan_lookup_vulns_ex(
+                    p->product, p->service, p->version, p->info,
+                    p->vulns, PS_MAX_PORT_VULNS);
+            } else {
+                p->vuln_count = 0;
+            }
+        }
+        _recalc_vuln_stats_locked(d);
+        total += d->total_vulns_found;
+        d->generation++;
+        platform_mutex_unlock(&r->lock);
+    }
+    platform_mutex_unlock(&g_targets_lock);
+    return total;
 }
 
 void portscan_set_stealth(StealthConfig cfg) {
@@ -3727,6 +3731,11 @@ int portscan_get_all_results(PortScanTargetSummary *out, int max) {
         s->results_overflow   = r->data.results_overflow;
         s->degraded_mask      = r->data.degraded_mask;
         s->scan_time_sec      = r->data.scan_time_sec;
+        s->total_vulns_found  = r->data.total_vulns_found;
+        s->vuln_ports_count   = r->data.vuln_ports_count;
+        s->crit_vuln_count    = r->data.crit_vuln_count;
+        s->high_vuln_count    = r->data.high_vuln_count;
+        s->max_cvss           = r->data.max_cvss;
         s->generation         = r->data.generation;
         platform_mutex_unlock(&r->lock);
         n++;

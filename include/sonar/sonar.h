@@ -20,6 +20,7 @@
 #define PS_MAX_DECOYS          16      /* azami decoy kaynak IP */
 #define PS_TIMEOUT_BASE      3000      /* taban timeout (ms), template çarpanı uygulanır */
 #define PS_MAX_BANNER         512
+#define PS_MAX_PORT_VULNS      16      /* port başına azami eşleşen CVE */
 #define PS_THREAD_BUDGET       32      /* tüm hedefler toplamında azami worker thread */
 #define PS_TOP_PORTS_COUNT    100
 #define PS_TIMING_LEVELS        6      /* T0..T5 */
@@ -109,10 +110,12 @@ typedef enum {
 
 /* ========== Zafiyet / Güvenlik Notu ========== */
 typedef struct {
-    char cve_id[24];             /* CVE-YYYY-NNNNNN */
-    char description[256];       /* kısa açıklama */
-    char severity[8];            /* CRITICAL / HIGH / MEDIUM / LOW */
-    char recommendation[256];    /* düzeltme önerisi */
+    char  cve_id[24];            /* CVE-YYYY-NNNNNN */
+    char  description[256];      /* kısa Türkçe açıklama */
+    char  severity[12];          /* CRITICAL / HIGH / MEDIUM / LOW */
+    char  recommendation[256];   /* düzeltme / yükseltme önerisi */
+    char  affected_range[64];    /* eşleşen sürüm aralığı (şeffaflık) */
+    float cvss;                  /* CVSS v3.1 taban puanı (0.0-10.0) */
 } VulnerabilityNote;
 
 /* ========== Servis Bilgisi ========== */
@@ -130,7 +133,7 @@ typedef struct {
     int         is_auth_required;  /* kimlik doğrulama gerekiyor mu */
     int         version_confidence;/* 0-100 sürüm tespit güveni */
     char        os_hint[48];       /* işletim sistemi ipucu */
-    VulnerabilityNote vulns[8];    /* tespit edilen zafiyetler */
+    VulnerabilityNote vulns[PS_MAX_PORT_VULNS]; /* tespit edilen CVE'ler */
     int         vuln_count;
     PsScanMethod actual_method;    /* bu port için fiilen kullanılan yöntem */
     int         retransmits;       /* yanıt alınana kadar yapılan tekrar sayısı */
@@ -172,6 +175,12 @@ typedef struct {
     PortScanType    scan_type;
     StealthConfig   stealth;
     int             total_vulns_found;
+    int             vuln_ports_count;
+    int             crit_vuln_count;
+    int             high_vuln_count;
+    int             med_vuln_count;
+    int             low_vuln_count;
+    float           max_cvss;
     uint64_t        generation;           /* her veri değişiminde artar */
 } PortScanResults;
 
@@ -193,6 +202,11 @@ typedef struct {
     int             results_overflow;
     int             degraded_mask;
     double          scan_time_sec;
+    int             total_vulns_found;
+    int             vuln_ports_count;
+    int             crit_vuln_count;
+    int             high_vuln_count;
+    float           max_cvss;
     uint64_t        generation;
 } PortScanTargetSummary;
 
@@ -281,6 +295,11 @@ const char *portscan_service_name(int port);
 const char *portscan_guess_os(int ttl);
 int         portscan_lookup_vulns(const char *service, const char *version,
                                   VulnerabilityNote *out, int max_vulns);
+int         portscan_lookup_vulns_ex(const char *product, const char *service,
+                                     const char *version, const char *extra_info,
+                                     VulnerabilityNote *out, int max_vulns);
+/* CVE veritabanı yenilendikten sonra mevcut tarama sonuçlarını tekrar eşler. */
+int         portscan_recheck_vulns(void);
 const char *portscan_type_name(PortScanType type);
 const char *portscan_status_name(PortStatus status);
 const char *portscan_method_name(PsScanMethod method);

@@ -78,6 +78,10 @@ static int *g_ps_combo_sel = NULL;
 static int  g_ps_combo_changed = 0;
 static int  g_ps_version = 1;         /* servis/sürüm tespiti */
 static int  g_ps_sel_port = 0;
+static int  g_ps_cve_only = 0;        /* yalnız CVE eşleşen portları göster */
+static float g_ps_cve_scroll = 0.0f;  /* seçili port CVE listesi kaydırma */
+static CveDbInfo g_ps_cve_info;       /* yüklü offline CVE veritabanı özeti */
+static int  g_ps_cve_info_ready = 0;
 static char g_ps_msg[160] = "";
 static double g_ps_msg_ts = 0;
 
@@ -479,6 +483,7 @@ static void ps_sync_results(void) {
         g_ps_view_gen = 0;
         g_ps_sel_port = 0;
         g_ps_port_scroll = 0;
+        g_ps_cve_scroll = 0;
         strncpy(g_ps_view_ip, ip, MAX_IP_LEN - 1);
         g_ps_view_ip[MAX_IP_LEN - 1] = '\0';
     }
@@ -881,6 +886,21 @@ static Color ps_status_color(PortStatus s) {
     }
 }
 
+static const char *ps_cve_sev_tr(const char *sev) {
+    if (!sev) return "DÜŞÜK";
+    if (strcmp(sev, "CRITICAL") == 0) return "KRİTİK";
+    if (strcmp(sev, "HIGH") == 0)     return "YÜKSEK";
+    if (strcmp(sev, "MEDIUM") == 0)   return "ORTA";
+    return "DÜŞÜK";
+}
+
+static Color ps_cvss_color(float cvss) {
+    if (cvss >= 9.0f) return COLOR_RED;
+    if (cvss >= 7.0f) return COLOR_ORANGE;
+    if (cvss >= 4.0f) return COLOR_YELLOW;
+    return COLOR_GREEN;
+}
+
 static void ps_badge(int *bx, int y, const char *text, Color c) {
     int w = ui_text_w(text, 7) + 10;
     DrawRectangleRounded((Rectangle){(float)*bx, (float)y, (float)w, 12},
@@ -892,17 +912,68 @@ static void ps_badge(int *bx, int y, const char *text, Color c) {
     *bx += w + 5;
 }
 
+static void ps_reload_cve_db(void) {
+    int rc = cve_db_reload();
+    cve_db_get_info(&g_ps_cve_info);
+    g_ps_cve_info_ready = 1;
+    int hits = portscan_recheck_vulns();
+    g_ps_view_gen = 0;   /* anlık görüntüyü hemen yenile */
+    g_ps_last_copy = 0;
+    char msg[160];
+    if (rc >= 0 && g_ps_cve_info.loaded) {
+        snprintf(msg, sizeof(msg),
+                 "CVE DB yenilendi: %d kural (v%s) · %d eşleşme",
+                 g_ps_cve_info.rule_count,
+                 g_ps_cve_info.version[0] ? g_ps_cve_info.version : "-",
+                 hits);
+    } else {
+        snprintf(msg, sizeof(msg),
+                 "CVE DB bulunamadı (assets/cve_db.tsv kontrol edin)");
+    }
+    ps_msg(msg);
+}
+
 static void ps_draw_target_list(int x, int y, int w, int h) {
+    if (!g_ps_cve_info_ready) {
+        cve_db_get_info(&g_ps_cve_info);
+        g_ps_cve_info_ready = 1;
+    }
+
     DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
                      COLOR_SURFACE, ui_alpha(COLOR_BORDER, 120));
     DrawTextC("SONUÇLAR", x + 10, y + 8, 9, COLOR_ACCENT);
+
+    /* Sağ üst: CVE DB durumu + yenile düğmesi (yeniden derlemeden güncelleme) */
+    int rw = ui_text_w("CVE YENİLE", 8) + 16;
+    Rectangle rbtn = {(float)(x + w - rw - 8), (float)(y + 4), (float)rw, 16};
+    if (ps_chip(rbtn, "CVE YENİLE", 0, COLOR_ACCENT2, 1))
+        ps_reload_cve_db();
+
+    char dbtxt[96];
+    if (g_ps_cve_info.loaded) {
+        if (g_ps_cve_info.user_rule_count > 0)
+            snprintf(dbtxt, sizeof(dbtxt), "CVE DB: %d kural (+%d özel) · %s",
+                     g_ps_cve_info.rule_count, g_ps_cve_info.user_rule_count,
+                     g_ps_cve_info.version);
+        else
+            snprintf(dbtxt, sizeof(dbtxt), "CVE DB: %d kural · %s",
+                     g_ps_cve_info.rule_count, g_ps_cve_info.version);
+    } else {
+        snprintf(dbtxt, sizeof(dbtxt), "CVE DB: yüklenemedi");
+    }
+    int dbw = ui_text_w(dbtxt, 7);
+    int dbx = (int)rbtn.x - dbw - 10;
+    if (dbx > x + 84)
+        DrawTextC(dbtxt, dbx, y + 9, 7,
+                  g_ps_cve_info.loaded ? COLOR_TEXT_DIM : COLOR_AMBER);
+
     if (g_ps_sums_n == 0) {
-        DrawTextC("Henüz tarama yok", x + w - 110, y + 9, 7, COLOR_TEXT_DIM);
+        DrawTextC("Henüz tarama yok", x + 82, y + 9, 7, COLOR_TEXT_DIM);
         return;
     }
     char b[64];
     snprintf(b, sizeof(b), "%d hedef", g_ps_sums_n);
-    DrawTextC(b, x + w - 20 - ui_text_w(b, 7), y + 9, 7, COLOR_TEXT_DIM);
+    DrawTextC(b, x + 78, y + 9, 7, COLOR_TEXT_DIM);
     DrawRectangle(x + 6, y + 22, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
 
     int top = y + 26;
@@ -955,10 +1026,23 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
         /* açık port vurgusu */
         char oc[32];
         snprintf(oc, sizeof(oc), "%d açık", g_ps_sums[i].open_count);
-        DrawTextC(oc, (int)(row.x + 90), (int)row.y + 5, 8,
+        DrawTextC(oc, (int)(row.x + 96), (int)row.y + 5, 8,
                   g_ps_sums[i].open_count ? COLOR_GREEN : COLOR_TEXT_DIM);
 
         int bx = (int)(row.x + 150);
+        if (g_ps_sums[i].total_vulns_found > 0) {
+            char vb[48];
+            snprintf(vb, sizeof(vb), "%d CVE · CVSS %.1f",
+                     g_ps_sums[i].total_vulns_found, g_ps_sums[i].max_cvss);
+            ps_badge(&bx, (int)row.y + 4, vb,
+                     ps_cvss_color(g_ps_sums[i].max_cvss));
+            if (g_ps_sums[i].crit_vuln_count > 0) {
+                char cb[24];
+                snprintf(cb, sizeof(cb), "%d KRİTİK",
+                         g_ps_sums[i].crit_vuln_count);
+                ps_badge(&bx, (int)row.y + 4, cb, COLOR_RED);
+            }
+        }
         if (g_ps_sums[i].degraded_mask & PS_DEGRADE_CONNECT)
             ps_badge(&bx, (int)row.y + 4, "CONNECT'E DÜŞTÜ", COLOR_RED);
         if (g_ps_sums[i].degraded_mask & PS_DEGRADE_MAC)
@@ -992,6 +1076,7 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
             g_ps_sel_target = i;
             g_ps_sel_port = 0;
             g_ps_port_scroll = 0;
+            g_ps_cve_scroll = 0;
         }
     }
     EndScissorMode();
@@ -1021,57 +1106,99 @@ static void ps_draw_detail(int x, int y, int w, int h) {
               x + 10 + ui_text_w(s->target_ip, 11) + 12, y + 10, 8,
               COLOR_TEXT_DIM);
 
+    /* Sağ üst filtre düğmesi: Yalnız CVE'li portlar */
+    char flbl[48];
+    snprintf(flbl, sizeof(flbl), "Yalnız CVE'li (%d)",
+             g_ps_view.vuln_ports_count);
+    int fw = ui_text_w(flbl, 8) + 16;
+    Rectangle fbtn = {(float)(x + w - fw - 10), (float)(y + 6), (float)fw, 16};
+    if (ps_chip(fbtn, flbl, g_ps_cve_only,
+                g_ps_view.total_vulns_found > 0 ? COLOR_RED : COLOR_ACCENT2, 1)) {
+        g_ps_cve_only = !g_ps_cve_only;
+        g_ps_port_scroll = 0;
+        g_ps_cve_scroll = 0;
+    }
+
     int bx = x + 10 + ui_text_w(s->target_ip, 11) +
              ui_text_w(portscan_type_name(s->scan_type), 8) + 22;
-    if (s->degraded_mask & PS_DEGRADE_CONNECT)
+    int bx_lim = (int)fbtn.x - 8;
+
+    if (g_ps_view.total_vulns_found > 0) {
+        char vsum[56];
+        snprintf(vsum, sizeof(vsum), "%d CVE · maks %.1f",
+                 g_ps_view.total_vulns_found, g_ps_view.max_cvss);
+        if (bx + ui_text_w(vsum, 7) + 12 <= bx_lim)
+            ps_badge(&bx, y + 8, vsum, ps_cvss_color(g_ps_view.max_cvss));
+        if (g_ps_view.crit_vuln_count > 0) {
+            char cb[24];
+            snprintf(cb, sizeof(cb), "%d KRİTİK", g_ps_view.crit_vuln_count);
+            if (bx + ui_text_w(cb, 7) + 12 <= bx_lim)
+                ps_badge(&bx, y + 8, cb, COLOR_RED);
+        }
+        if (g_ps_view.high_vuln_count > 0) {
+            char hb[24];
+            snprintf(hb, sizeof(hb), "%d YÜKSEK", g_ps_view.high_vuln_count);
+            if (bx + ui_text_w(hb, 7) + 12 <= bx_lim)
+                ps_badge(&bx, y + 8, hb, COLOR_ORANGE);
+        }
+    }
+    if ((s->degraded_mask & PS_DEGRADE_CONNECT) &&
+        bx + ui_text_w("RAW YOK: CONNECT İLE TARANDI", 7) + 12 <= bx_lim)
         ps_badge(&bx, y + 8, "RAW YOK: CONNECT İLE TARANDI", COLOR_RED);
-    if (s->degraded_mask & PS_DEGRADE_MAC)
+    if ((s->degraded_mask & PS_DEGRADE_MAC) &&
+        bx + ui_text_w("MAC SPOOF UYGULANAMADI", 7) + 12 <= bx_lim)
         ps_badge(&bx, y + 8, "MAC SPOOF UYGULANAMADI", COLOR_AMBER);
-    if (s->degraded_mask & PS_DEGRADE_RAW)
+    if ((s->degraded_mask & PS_DEGRADE_RAW) &&
+        bx + ui_text_w("RAW/ICMP KISITLI", 7) + 12 <= bx_lim)
         ps_badge(&bx, y + 8, "RAW/ICMP KISITLI", COLOR_AMBER);
     if (s->results_overflow) {
         char ob[96];
         snprintf(ob, sizeof(ob), "%d port daha bulundu, gösterilmiyor",
                  s->results_overflow);
-        ps_badge(&bx, y + 8, ob, COLOR_ORANGE);
+        if (bx + ui_text_w(ob, 7) + 12 <= bx_lim)
+            ps_badge(&bx, y + 8, ob, COLOR_ORANGE);
     }
 
     /* istatistik satırı */
-    char line[260];
+    char line[300];
     snprintf(line, sizeof(line),
-             "açık %d   kapalı %d   filtered %d   open|filtered %d   unfiltered %d   taranan %d/%d   %.1fs   %.0f pps   %d decoy",
+             "açık %d   kapalı %d   filtered %d   open|filtered %d   zafiyetli port %d (%d CVE)   taranan %d/%d   %.1fs   %.0f pps",
              s->open_count, s->closed_count, s->filtered_count,
-             s->open_filtered_count, s->unfiltered_count, s->total_scanned,
-             s->total_target_ports, s->scan_time_sec, g_ps_view.actual_pps,
-             g_ps_view.decoys_sent);
+             s->open_filtered_count, g_ps_view.vuln_ports_count,
+             g_ps_view.total_vulns_found, s->total_scanned,
+             s->total_target_ports, s->scan_time_sec, g_ps_view.actual_pps);
     ps_text_clip(x + 10, y + 26, 7, COLOR_TEXT_SEC, w - 20, line);
 
     DrawRectangle(x + 6, y + 40, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
 
-    /* başlıklar: sürüm ayrı ve vurgulu bir sütun */
+    /* başlıklar: VERSİYON ve ayrı CVE / CVSS sütunu */
     int hy = y + 46;
     int prot = (s->scan_type == PS_SCAN_IP_PROTO);
     DrawTextC(prot ? "PROTO" : "PORT", x + 12, hy, 7, COLOR_TEXT_DIM);
     DrawTextC("SERVİS", x + 52, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("VERSİYON", x + 116, hy, 7, COLOR_ACCENT2);
-    DrawTextC("DURUM", x + 300, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("YÖNTEM", x + 372, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("RTT", x + 450, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("TTL", x + 488, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("BULGU / BANNER", x + 520, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("VERSİYON", x + 114, hy, 7, COLOR_ACCENT2);
+    DrawTextC("CVE / CVSS", x + 276, hy, 7, COLOR_RED);
+    DrawTextC("DURUM", x + 424, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("YÖNTEM", x + 492, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("RTT", x + 562, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("TTL", x + 600, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("BANNER / BİLGİ", x + 634, hy, 7, COLOR_TEXT_DIM);
     DrawRectangle(x + 6, hy + 12, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
     int top = hy + 16;
-    int card_h = 56;
-    int rows_h = h - (top - y) - card_h - 8;
-    if (rows_h < PS_UI_ROW_H) rows_h = PS_UI_ROW_H;
 
-    if (g_ps_sel_port >= g_ps_view.ports_count) g_ps_sel_port = 0;
+    /* Görünür satır indekslerini hazırla (Yalnız CVE'li filtresi dahil) */
+    int vis_idx[PS_MAX_RESULTS];
+    int vis_n = 0;
+    for (int i = 0; i < g_ps_view.ports_count && vis_n < PS_MAX_RESULTS; i++) {
+        if (g_ps_cve_only && g_ps_view.ports[i].vuln_count <= 0) continue;
+        vis_idx[vis_n++] = i;
+    }
 
     if (g_ps_view.ports_count == 0) {
         if (s->versioning)
-            DrawTextC("Sürüm tespiti yapılıyor...", x + 12, top + 4, 8,
-                      COLOR_ACCENT2);
+            DrawTextC("Sürüm tespiti ve CVE eşleştirmesi yapılıyor...",
+                      x + 12, top + 4, 8, COLOR_ACCENT2);
         else if (s->is_scanning)
             DrawTextC("Taranıyor...", x + 12, top + 4, 8, COLOR_TEXT_DIM);
         else
@@ -1080,7 +1207,32 @@ static void ps_draw_detail(int x, int y, int w, int h) {
         return;
     }
 
-    float content = (float)g_ps_view.ports_count * PS_UI_ROW_H;
+    if (vis_n == 0) {
+        DrawTextC("Bu hedefte eşleşen offline CVE bulunan port yok (filtreyi kapatarak tüm portları görebilirsiniz).",
+                  x + 12, top + 6, 8, COLOR_TEXT_DIM);
+        return;
+    }
+
+    /* Seçili portun görünür listede geçerli olduğundan emin ol */
+    int sel_valid = 0;
+    for (int vi = 0; vi < vis_n; vi++) {
+        if (vis_idx[vi] == g_ps_sel_port) { sel_valid = 1; break; }
+    }
+    if (!sel_valid) {
+        g_ps_sel_port = vis_idx[0];
+        g_ps_cve_scroll = 0;
+    }
+
+    PortResult *selp = &g_ps_view.ports[g_ps_sel_port];
+    int card_h = (selp->vuln_count > 0) ? 156 : 66;
+    if (card_h > h - (top - y) - 70) {
+        card_h = h - (top - y) - 70;
+        if (card_h < 62) card_h = 62;
+    }
+    int rows_h = h - (top - y) - card_h - 8;
+    if (rows_h < PS_UI_ROW_H) rows_h = PS_UI_ROW_H;
+
+    float content = (float)vis_n * PS_UI_ROW_H;
     float max_sc = content - (float)rows_h;
     if (max_sc < 0) max_sc = 0;
     if (g_ps_port_scroll > max_sc) g_ps_port_scroll = max_sc;
@@ -1094,32 +1246,45 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     }
 
     BeginScissorModeScaled(x + 2, top, w - 6, rows_h);
-    for (int i = 0; i < g_ps_view.ports_count; i++) {
-        PortResult *p = &g_ps_view.ports[i];
-        int ry = top + (int)(i * PS_UI_ROW_H - g_ps_port_scroll);
+    for (int vi = 0; vi < vis_n; vi++) {
+        int idx = vis_idx[vi];
+        PortResult *p = &g_ps_view.ports[idx];
+        int ry = top + (int)(vi * PS_UI_ROW_H - g_ps_port_scroll);
         if (ry > top + rows_h || ry + PS_UI_ROW_H < top) continue;
 
         int row_hov = !g_ps_input_locked &&
                       CheckCollisionPointRec(GetMousePosition(),
                                              (Rectangle){(float)(x + 4), (float)ry,
                                                          (float)(w - 10), PS_UI_ROW_H});
-        if (i & 1)
+        if (vi & 1)
             DrawRectangle(x + 4, ry, w - 10, PS_UI_ROW_H,
                           (Color){255, 255, 255, 4});
-        if (i == g_ps_sel_port)
+        if (p->vuln_count > 0 && idx != g_ps_sel_port)
+            DrawRectangle(x + 4, ry, w - 10, PS_UI_ROW_H,
+                          ui_alpha(cve_severity_color(p->vulns[0].severity), 12));
+        if (idx == g_ps_sel_port)
             DrawRectangle(x + 4, ry, w - 10, PS_UI_ROW_H,
                           ui_alpha(COLOR_ACCENT, 26));
         else if (row_hov)
             DrawRectangle(x + 4, ry, w - 10, PS_UI_ROW_H,
                           (Color){255, 255, 255, 8});
-        if (row_hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-            g_ps_sel_port = i;
+
+        if (p->vuln_count > 0)
+            DrawRectangle(x + 4, ry + 1, 3, PS_UI_ROW_H - 2,
+                          cve_severity_color(p->vulns[0].severity));
+
+        if (row_hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (g_ps_sel_port != idx) {
+                g_ps_sel_port = idx;
+                g_ps_cve_scroll = 0;
+            }
+        }
 
         char num[16];
         snprintf(num, sizeof(num), "%d", p->port);
         DrawTextC(num, x + 12, ry + 5, 8, COLOR_TEXT);
 
-        ps_text_clip(x + 52, ry + 5, 8, COLOR_TEXT_SEC, 60, p->service);
+        ps_text_clip(x + 52, ry + 5, 8, COLOR_TEXT_SEC, 58, p->service);
 
         /* VERSİYON: ürün + sürüm, güven oranına göre renkli */
         char ver[128];
@@ -1136,56 +1301,77 @@ static void ps_draw_detail(int x, int y, int w, int h) {
         else if (p->version_confidence >= 70) vc = COLOR_TEXT_SEC;
         else if (p->version_confidence > 0)   vc = COLOR_AMBER;
         if (p->is_ssl)
-            DrawCircle(x + 110, ry + 9, 3, COLOR_SOFT_ORANGE); /* TLS işareti */
-        ps_text_clip(x + 116, ry + 5, 7, vc, 172, ver);
+            DrawCircle(x + 108, ry + 9, 3, COLOR_SOFT_ORANGE);
+        ps_text_clip(x + 114, ry + 5, 7, vc, 156, ver);
+
+        /* CVE / CVSS ayrı sütunu */
+        if (p->vuln_count > 0) {
+            Color vcve = cve_severity_color(p->vulns[0].severity);
+            char score[12];
+            snprintf(score, sizeof(score), "%.1f", p->vulns[0].cvss);
+            int sw = ui_text_w(score, 7) + 8;
+            DrawRectangleRounded((Rectangle){(float)(x + 276), (float)(ry + 3),
+                                             (float)sw, 13},
+                                 0.4f, 4, ui_alpha(vcve, 38));
+            DrawRectangleRoundedLinesEx(
+                (Rectangle){(float)(x + 276), (float)(ry + 3), (float)sw, 13},
+                0.4f, 4, 1.0f, ui_alpha(vcve, 170));
+            DrawTextC(score, x + 280, ry + 6, 7, vcve);
+
+            char cid[48];
+            if (p->vuln_count > 1)
+                snprintf(cid, sizeof(cid), "%s +%d",
+                         p->vulns[0].cve_id, p->vuln_count - 1);
+            else
+                snprintf(cid, sizeof(cid), "%s", p->vulns[0].cve_id);
+            ps_text_clip(x + 276 + sw + 5, ry + 5, 7, vcve, 144 - sw - 6, cid);
+        } else if (p->version[0]) {
+            DrawTextC("temiz", x + 276, ry + 5, 7, ui_alpha(COLOR_GREEN, 160));
+        } else {
+            DrawTextC("-", x + 276, ry + 5, 7, COLOR_TEXT_DIM);
+        }
 
         Color sc = ps_status_color(p->status);
-        DrawTextC(portscan_status_name(p->status), x + 300, ry + 5, 7, sc);
+        DrawTextC(portscan_status_name(p->status), x + 424, ry + 5, 7, sc);
 
         const char *mth = portscan_method_name(p->actual_method);
         Color mc = (p->actual_method == PS_METHOD_CONNECT &&
                     (s->degraded_mask & PS_DEGRADE_CONNECT))
                        ? COLOR_RED
                        : COLOR_TEXT_DIM;
-        DrawTextC(mth, x + 372, ry + 5, 7, mc);
+        DrawTextC(mth, x + 492, ry + 5, 7, mc);
 
         char rtt[24];
         if (p->rtt_ms > 0.0) snprintf(rtt, sizeof(rtt), "%.1f", p->rtt_ms);
         else                 snprintf(rtt, sizeof(rtt), "-");
-        DrawTextC(rtt, x + 450, ry + 5, 7, COLOR_TEXT_SEC);
+        DrawTextC(rtt, x + 562, ry + 5, 7, COLOR_TEXT_SEC);
 
         char ttl[12];
         if (p->ttl > 0) snprintf(ttl, sizeof(ttl), "%d", p->ttl);
         else            snprintf(ttl, sizeof(ttl), "-");
-        DrawTextC(ttl, x + 488, ry + 5, 7, COLOR_TEXT_SEC);
+        DrawTextC(ttl, x + 600, ry + 5, 7, COLOR_TEXT_SEC);
 
-        /* bullet: CVE varsa o, yoksa info/banner */
-        int bmaxw = w - 534;
-        if (p->vuln_count > 0) {
-            char vb[220];
-            snprintf(vb, sizeof(vb), "%s %.60s", p->vulns[0].cve_id,
-                     p->vulns[0].description);
-            ps_text_clip(x + 520, ry + 5, 7,
-                         cve_severity_color(p->vulns[0].severity), bmaxw, vb);
-        } else {
-            const char *txt = p->info[0] ? p->info : p->banner;
-            ps_text_clip(x + 520, ry + 5, 7,
-                         txt[0] ? COLOR_TEXT_SEC : COLOR_TEXT_DIM, bmaxw,
-                         txt[0] ? txt : "-");
-        }
+        /* BANNER / BİLGİ: CVE tarafından ezilmez */
+        int bmaxw = w - 648;
+        const char *txt = p->info[0] ? p->info : p->banner;
+        ps_text_clip(x + 634, ry + 5, 7,
+                     txt[0] ? COLOR_TEXT_SEC : COLOR_TEXT_DIM, bmaxw,
+                     txt[0] ? txt : "-");
     }
     EndScissorMode();
     if (max_sc > 0)
         draw_custom_scrollbar((float)(x + w - 6), (float)top, 5, (float)rows_h,
                               content, &g_ps_port_scroll);
 
-    /* --- Seçili port kartı: tam sürüm, TLS bilgisi, banner, CVE --- */
-    PortResult *selp = &g_ps_view.ports[g_ps_sel_port];
+    /* --- Seçili port zafiyet & detay kartı --- */
+    selp = &g_ps_view.ports[g_ps_sel_port];
     Rectangle card = {(float)(x + 8), (float)(y + h - card_h),
                       (float)(w - 16), (float)(card_h - 6)};
-    DrawRectangleRounded(card, 0.08f, 6, (Color){255, 255, 255, 5});
-    DrawRectangleRoundedLinesEx(card, 0.08f, 6, 1.0f,
-                                ui_alpha(COLOR_ACCENT, 90));
+    Color card_bd = (selp->vuln_count > 0)
+                        ? ui_alpha(cve_severity_color(selp->vulns[0].severity), 140)
+                        : ui_alpha(COLOR_ACCENT, 90);
+    DrawRectangleRounded(card, 0.05f, 6, (Color){255, 255, 255, 5});
+    DrawRectangleRoundedLinesEx(card, 0.05f, 6, 1.0f, card_bd);
 
     char l1[192];
     snprintf(l1, sizeof(l1), "%d/%s  ·  %.20s  ·  %.20s", selp->port,
@@ -1207,13 +1393,28 @@ static void ps_draw_detail(int x, int y, int w, int h) {
             ps_badge(&cbx, (int)card.y + 4, vb,
                      selp->version_confidence >= 90 ? COLOR_GREEN : COLOR_AMBER);
     }
+    if (selp->vuln_count > 0) {
+        char vc[48];
+        snprintf(vc, sizeof(vc), "%d CVE · maks CVSS %.1f",
+                 selp->vuln_count, selp->vulns[0].cvss);
+        if (cbx + ui_text_w(vc, 7) + 10 <= cb_lim)
+            ps_badge(&cbx, (int)card.y + 4, vc,
+                     cve_severity_color(selp->vulns[0].severity));
+    }
 
-    char l2[256];
-    l2[0] = '\0';
+    /* 2. satır: ürün/sürüm + banner/bilgi (CVE varken de görünür) */
+    char l2[320];
+    const char *bn = selp->info[0] ? selp->info
+                                   : (selp->banner[0] ? selp->banner : "");
     if (selp->product[0] || selp->version[0]) {
-        snprintf(l2, sizeof(l2), "%.55s %.30s", selp->product, selp->version);
-    } else if (selp->info[0]) {
-        snprintf(l2, sizeof(l2), "%.150s", selp->info);
+        if (bn[0])
+            snprintf(l2, sizeof(l2), "%.55s %.30s  ·  %.180s",
+                     selp->product, selp->version, bn);
+        else
+            snprintf(l2, sizeof(l2), "%.55s %.30s",
+                     selp->product, selp->version);
+    } else if (bn[0]) {
+        snprintf(l2, sizeof(l2), "%.220s", bn);
     } else {
         snprintf(l2, sizeof(l2), "sürüm bilgisi alınamadı");
     }
@@ -1222,19 +1423,86 @@ static void ps_draw_detail(int x, int y, int w, int h) {
                                                         : COLOR_TEXT_DIM,
                  (int)card.width - 16, l2);
 
-    char l3[340];
-    if (selp->vuln_count > 0) {
-        snprintf(l3, sizeof(l3), "%s (%s)  %.150s", selp->vulns[0].cve_id,
-                 selp->vulns[0].severity, selp->vulns[0].description);
-        ps_text_clip((int)card.x + 8, (int)card.y + 35, 7,
-                     cve_severity_color(selp->vulns[0].severity),
-                     (int)card.width - 16, l3);
-    } else {
-        const char *bn = selp->banner[0] ? selp->banner : "-";
-        snprintf(l3, sizeof(l3), "%.160s", bn);
-        ps_text_clip((int)card.x + 8, (int)card.y + 35, 7, COLOR_TEXT_DIM,
-                     (int)card.width - 16, l3);
+    if (selp->vuln_count <= 0) {
+        const char *note = selp->version[0]
+            ? "Bilinen offline CVE eşleşmesi yok (doğrulanmış sürüm kontrol edildi)"
+            : "Sürüm tespit edilemediği için CVE eşleştirmesi yapılmadı";
+        ps_text_clip((int)card.x + 8, (int)card.y + 37, 7,
+                     selp->version[0] ? ui_alpha(COLOR_GREEN, 180)
+                                      : COLOR_TEXT_DIM,
+                     (int)card.width - 16, note);
+        return;
     }
+
+    /* 3. bölüm: tüm eşleşen CVE'lerin kaydırılabilir listesi */
+    int ctop = (int)card.y + 36;
+    DrawRectangle((int)card.x + 6, ctop - 3, (int)card.width - 12, 1,
+                  ui_alpha(COLOR_BORDER, 70));
+    int ch = (int)(card.y + card.height) - ctop - 4;
+    if (ch < 24) return;
+
+    const int item_h = 34;
+    float ccontent = (float)selp->vuln_count * item_h;
+    float cmax = ccontent - (float)ch;
+    if (cmax < 0) cmax = 0;
+    if (g_ps_cve_scroll > cmax) g_ps_cve_scroll = cmax;
+
+    Rectangle carea = {card.x + 4, (float)ctop, card.width - 8, (float)ch};
+    if (!g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), carea) &&
+        cmax > 0) {
+        g_ps_cve_scroll -= GetMouseWheelMove() * 26;
+        if (g_ps_cve_scroll < 0) g_ps_cve_scroll = 0;
+        if (g_ps_cve_scroll > cmax) g_ps_cve_scroll = cmax;
+    }
+
+    BeginScissorModeScaled((int)card.x + 4, ctop, (int)card.width - 14, ch);
+    for (int k = 0; k < selp->vuln_count; k++) {
+        const VulnerabilityNote *vn = &selp->vulns[k];
+        int iy = ctop + (int)(k * item_h - g_ps_cve_scroll);
+        if (iy > ctop + ch || iy + item_h < ctop) continue;
+
+        Color sc = cve_severity_color(vn->severity);
+        if (k > 0)
+            DrawRectangle((int)card.x + 8, iy, (int)card.width - 24, 1,
+                          ui_alpha(COLOR_BORDER, 40));
+
+        int ix = (int)card.x + 8;
+        int ixlim = (int)(card.x + card.width) - 16;
+
+        /* Şiddet rozeti + CVSS rozeti + CVE kimliği + aralık + açıklama */
+        ps_badge(&ix, iy + 3, ps_cve_sev_tr(vn->severity), sc);
+
+        char cvss_s[20];
+        snprintf(cvss_s, sizeof(cvss_s), "CVSS %.1f", vn->cvss);
+        ps_badge(&ix, iy + 3, cvss_s, sc);
+
+        DrawTextC(vn->cve_id, ix, iy + 5, 8, COLOR_TEXT);
+        ix += ui_text_w(vn->cve_id, 8) + 8;
+
+        if (vn->affected_range[0] && ix + 60 < ixlim) {
+            char rb[80];
+            snprintf(rb, sizeof(rb), "[%s]", vn->affected_range);
+            int rw = ui_text_w(rb, 7);
+            if (rw > 180) rw = 180;
+            ps_text_clip(ix, iy + 6, 7, COLOR_TEXT_DIM, rw, rb);
+            ix += rw + 8;
+        }
+
+        if (ix + 40 < ixlim)
+            ps_text_clip(ix, iy + 6, 7, COLOR_TEXT_SEC, ixlim - ix,
+                         vn->description);
+
+        /* 2. satır: düzeltme önerisi */
+        char rec[300];
+        snprintf(rec, sizeof(rec), "Öneri: %s",
+                 vn->recommendation[0] ? vn->recommendation : "-");
+        ps_text_clip((int)card.x + 12, iy + 19, 7, ui_alpha(COLOR_ACCENT2, 220),
+                     (int)card.width - 28, rec);
+    }
+    EndScissorMode();
+    if (cmax > 0)
+        draw_custom_scrollbar(card.x + card.width - 8, (float)ctop, 5,
+                              (float)ch, ccontent, &g_ps_cve_scroll);
 }
 
 /* ================= Ana giriş ================= */
@@ -1268,10 +1536,12 @@ void draw_panel_sonar(int W, int H) {
         int mw = ui_text_w(g_ps_msg, 8) + 20;
         int mx = 12 + left_w + gap;
         int my = H - 12 - 24;
-        Color mc = (strstr(g_ps_msg, "başlatıldı") || strstr(g_ps_msg, "Durdurma"))
+        Color mc = (strstr(g_ps_msg, "başlatıldı") || strstr(g_ps_msg, "Durdurma") ||
+                    strstr(g_ps_msg, "yenilendi"))
                        ? COLOR_GREEN : COLOR_ACCENT2;
         if (strstr(g_ps_msg, "Geçersiz") || strstr(g_ps_msg, "seçilmedi") ||
-            strstr(g_ps_msg, "başlatılamadı") || strstr(g_ps_msg, "sınırı"))
+            strstr(g_ps_msg, "başlatılamadı") || strstr(g_ps_msg, "sınırı") ||
+            strstr(g_ps_msg, "bulunamadı"))
             mc = COLOR_RED;
         DrawRectangleRounded((Rectangle){(float)mx, (float)my, (float)mw, 20},
                              0.5f, 6, (Color){20, 20, 22, 240});

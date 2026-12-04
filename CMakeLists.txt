@@ -56,6 +56,7 @@ set(SOURCES
     # sonar
     src/sonar/sonar.c
     src/sonar/service_probe.c
+    src/sonar/cve_db.c
 
     # sentinel
     ${SENTINEL_SOURCES}

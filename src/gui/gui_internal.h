@@ -16,6 +16,7 @@
 #include "arp_block.h"
 #include "platform.h"
 #include "sonar.h"
+#include "cve_db.h"
 #include "arbiter.h"
 #include "utils.h"
 #include "sentinel_discovery.h"

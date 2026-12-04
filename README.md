@@ -495,7 +495,7 @@ Wireshark-style 3-pane packet analyzer:
 ### 7.4 SONAR
 
 - **Left configuration panel**: multi-target selection from discovered hosts plus extra IP/CIDR/range input; 11 scan modes (`TCP Connect`, `TCP SYN`, `TCP SYN + Frag`, `TCP FIN`, `TCP NULL`, `TCP XMAS`, `TCP ACK`, `TCP Window`, `TCP Maimon`, `UDP`, `IP Protokol (nmap -sO)`); port presets (`Top 100`, `1-1024`, `ÖZEL`, `Tümü`); timing templates (`T0`–`T5`); expandable advanced tuning (`min-rate`/`max-rate pps`, `jitter %`, `retry`, `TTL min/max`, `decoy`, `MAC spoof`, `Fragment`, `Adaptif RTT timeout`, `Sürüm tespiti (nmap -sV)`); and `PARALEL` / `SIRALI KUYRUK` execution mode.
-- **Right results panels**: per-host progress cards at top; sortable port results table (`PORT`, `SERVİS`, `VERSİYON`, `DURUM`, `YÖNTEM`, `RTT`, `TTL`, `BULGU / BANNER`) and bottom detail strip with `TLS` and `güven %` badges.
+- **Right results panels**: per-host progress cards at top (with CVE count, max CVSS, and `KRİTİK` badges plus a live `CVE YENİLE` reload button); port results table (`PORT`, `SERVİS`, `VERSİYON`, `CVE / CVSS`, `DURUM`, `YÖNTEM`, `RTT`, `TTL`, `BANNER / BİLGİ`) with a `Yalnız CVE'li` filter; and bottom port detail drawer showing `TLS`/`güven %` badges alongside a scrollable list of all matched offline CVEs (severity, CVSS, affected range, description, and remediation). Offline rules live in `assets/cve_db.tsv` (and optional `~/.config/ashwire/cve_db.tsv` user overlay) so new CVEs can be added and reloaded without recompiling.
 
 ### 7.5 ARBITER
 
@@ -573,7 +573,9 @@ Key files (not an exhaustive tree):
 ashwire/
 ├── CMakeLists.txt
 ├── README.md
-├── assets/fonts/Roboto-Regular.ttf
+├── assets/
+│   ├── cve_db.tsv                   # SONAR offline CVE/CVSS matching table
+│   └── fonts/Roboto-Regular.ttf
 ├── brand/                           # Ashwire vector/PNG logos and window icons
 ├── lib/raygui.h
 ├── include/
@@ -581,7 +583,7 @@ ashwire/
 │   ├── core/{platform.h,utils.h}
 │   ├── network/{arp_scanner,arp_block,siphon,warden,
 │   │            filter_engine,raw_inject,quic_sni,arbiter,arbiter_ratelimit}.h
-│   ├── sonar/{sonar,service_probe}.h
+│   ├── sonar/{sonar,service_probe,cve_db}.h
 │   └── sentinel/{sentinel,sentinel_net,sentinel_discovery,
 │                 sentinel_vuln,sentinel_access,sentinel_video}.h
 └── src/
@@ -592,7 +594,7 @@ ashwire/
     ├── gui/gui_internal.h
     ├── network/{arp_scanner,arp_block,siphon,warden,
     │            filter_engine,raw_inject,quic_sni,arbiter,arbiter_ratelimit}.c
-    ├── sonar/{sonar,service_probe}.c
+    ├── sonar/{sonar,service_probe,cve_db}.c
     └── sentinel/{sentinel_core,sentinel_net,sentinel_discovery,sentinel_vuln,
                   sentinel_access,sentinel_video,sentinel_fw,sentinel_proto,
                   sentinel_fuzz,sentinel_exploit}.c
@@ -612,7 +614,8 @@ Module dependency map (direct, file-level):
 | `network/arp_block.c` | ARP black-hole | raw_inject, platform |
 | `network/arbiter.c` | Rules, injection, iptables, observations | siphon, raw_inject, platform |
 | `network/arbiter_ratelimit.c` | Per-IP bandwidth shaping (`tc`/HTB) | platform, iproute2 |
-| `sonar/sonar.c` | Raw & connect port/protocol scanning, timing, evasion | platform, utils, service_probe |
+| `sonar/sonar.c` | Raw & connect port/protocol scanning, timing, evasion | platform, utils, service_probe, cve_db |
+| `sonar/cve_db.c` | Offline TSV CVE/CVSS rule loader, semver range evaluator & matcher | platform |
 | `gui/gui_widgets.c` | Shared UI components, global mouse text selection, clipboard & context menus | raylib, raygui |
 | `gui/gui_*.c` | Rendering and UI actions for all 6 tabs | gui_widgets, gui_internal, all engines |
 | `sentinel/sentinel_core.c` | Autonomous 9-phase `AUDIT` orchestrator | sentinel_* |

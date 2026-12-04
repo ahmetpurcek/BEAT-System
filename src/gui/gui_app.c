@@ -108,7 +108,7 @@ void gui_init(int width, int height) {
       {
         static const int extras[] = {0x2013, 0x2014, 0x2018, 0x2019,
                                      0x201C, 0x201D, 0x2022, 0x2026,
-                                     0x2192, 0x25B8};
+                                     0x2190, 0x2192, 0x25B8};
         for (unsigned k = 0; k < sizeof(extras) / sizeof(extras[0]); k++)
           cps[n++] = extras[k];
       }
@@ -129,6 +129,7 @@ void gui_init(int width, int height) {
 }
 
 void gui_cleanup(void) {
+  gui_atlas_cleanup();
   gui_sonar_cleanup();
   dui_job_shutdown();
   gui_camera_cleanup();
@@ -234,6 +235,9 @@ void gui_draw(void) {
   switch (g_active_tab) {
   case TAB_DASHBOARD:
     draw_panel_dashboard(V_WIDTH, V_HEIGHT);
+    break;
+  case TAB_ATLAS:
+    draw_panel_atlas(V_WIDTH, V_HEIGHT);
     break;
   case TAB_WARDEN:
     draw_panel_warden(V_WIDTH, V_HEIGHT);

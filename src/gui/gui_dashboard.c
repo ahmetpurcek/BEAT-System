@@ -75,11 +75,11 @@ void draw_header(int W) {
   int fixed_right_bound = (int)mon_btn.x - 10 - stw_max - 22;
 
   /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
-  const char *labels[] = {"DASHBOARD", "WARDEN", "SIPHON",
+  const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
                             "SONAR", "ARBITER", "SENTINEL"};
   int font_sz = (W < 960) ? 10 : 11;
   float tab_sp = 1.0f;
-  int tab_gap = (W < 1060) ? 14 : 22;
+  int tab_gap = (W < 1080) ? 12 : 20;
   int tws[TAB_COUNT];
   int total_tabs_w = 0;
   for (int i = 0; i < (int)TAB_COUNT; i++) {

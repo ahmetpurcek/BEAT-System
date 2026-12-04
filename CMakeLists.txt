@@ -29,6 +29,7 @@ set(SOURCES
 
     # gui (Ashwire arayuz modulleri; sira bagimsizdir)
     src/gui/gui_app.c
+    src/gui/gui_atlas.c
     src/gui/gui_warden.c
     src/gui/gui_dashboard.c
     src/gui/gui_siphon.c
@@ -52,6 +53,7 @@ set(SOURCES
     src/network/raw_inject.c
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c
+    src/network/atlas.c
 
     # sonar
     src/sonar/sonar.c

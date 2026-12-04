@@ -8,6 +8,7 @@
 #include "arp_scanner.h"
 #include "warden.h"
 #include "arbiter.h"
+#include "atlas.h"
 #include "quic_sni.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1532,8 +1533,10 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     int own_local_out = own_src && g_own_ip_monitor_valid &&
                         pkt.src_ip[0] &&
                         strcmp(pkt.src_ip, g_own_ip_monitor) == 0;
-    if (g_datalink_type == DLT_EN10MB && (!own_src || own_local_out))
+    if (g_datalink_type == DLT_EN10MB && (!own_src || own_local_out)) {
         ids_process_packet(&pkt);
+        atlas_ingest_packet(&pkt);
+    }
 
     /* SPAN/mirror algilama + cihaz aktivitesi + ARP spoof watchdog + PCAP
      * kaydi yalnizca bize AIT OLMAYAN kareler icin: MITM ile ilerlettigimiz
@@ -1769,6 +1772,7 @@ static int poll_proc_net_file(const char *path, const char *proto) {
             pkt.packet_number = total_captured + 1;
 
             ids_process_packet(&pkt);
+            atlas_ingest_packet(&pkt);
 
             platform_mutex_lock(&global_lock);
             packet_buffer[write_idx] = pkt;

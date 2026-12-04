@@ -182,6 +182,13 @@ static int dui_sel_add(const char *ip) {
   return 1;
 }
 
+void gui_arbiter_focus_ip(const char *ip) {
+  if (!ip || !ip[0]) return;
+  g_dec_sel_count = 0;
+  dui_sel_add(ip);
+  g_active_tab = TAB_ARBITER;
+}
+
 static void dui_sel_del(const char *ip) {
   for (int i = 0; i < g_dec_sel_count; i++) {
     if (strcmp(g_dec_sel_ips[i], ip) != 0) continue;

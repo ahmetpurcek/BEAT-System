@@ -18,6 +18,7 @@
 #include "sonar.h"
 #include "cve_db.h"
 #include "arbiter.h"
+#include "atlas.h"
 #include "utils.h"
 #include "sentinel_discovery.h"
 #include "sentinel_access.h"
@@ -84,6 +85,7 @@ void ui_end_scissor(void);
 int ui_textbox(Rectangle bounds, char *text, int textSize, bool editMode);
 void ui_textsel_begin_frame(int W, int H);
 void ui_textsel_end_frame(int W, int H);
+void ui_textsel_cancel_drag(void);
 void DrawTextC(const char *text, int x, int y, int size, Color color);
 void DrawTextBold(const char *text, int x, int y, int size, float spacing, Color color);
 int ui_text_w(const char *text, int size);
@@ -119,6 +121,11 @@ void draw_header(int W);
 void draw_stat_card(Rectangle r, const char *label, const char *value, Color valColor, const char *sub);
 void blocklist_refresh(void);
 void draw_panel_dashboard(int W, int H);
+void draw_panel_atlas(int W, int H);
+void gui_atlas_cleanup(void);
+void gui_siphon_filter_ip(const char *ip);
+void gui_sonar_focus_ip(const char *ip);
+void gui_arbiter_focus_ip(const char *ip);
 void capture_stop_all(void);
 void capture_start_all(void);
 void capture_start_for(const char *ip);

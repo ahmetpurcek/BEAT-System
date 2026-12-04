@@ -992,6 +992,11 @@ int ui_textbox(Rectangle bounds, char *text, int textSize, bool editMode) {
   return ret;
 }
 
+void ui_textsel_cancel_drag(void) {
+  g_tsel_down = 0;
+  g_tsel_dragging = 0;
+}
+
 void ui_textsel_begin_frame(int W, int H) {
   (void)W;
   (void)H;

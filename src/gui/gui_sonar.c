@@ -159,6 +159,14 @@ static void ps_toggle_target(const char *ip) {
     g_ps_sel_n++;
 }
 
+void gui_sonar_focus_ip(const char *ip) {
+    if (!ip || !ip[0]) return;
+    g_ps_sel_n = 1;
+    snprintf(g_ps_sel_ip[0], MAX_IP_LEN, "%.45s", ip);
+    snprintf(g_ps_view_ip, MAX_IP_LEN, "%.45s", ip);
+    g_active_tab = TAB_SONAR;
+}
+
 /* Küçük buton; tıklanırsa 1 */
 static int ps_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled) {

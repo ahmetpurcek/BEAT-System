@@ -53,6 +53,7 @@
 /* ========== Tabs ========== */
 typedef enum {
     TAB_DASHBOARD = 0,
+    TAB_ATLAS,      /* ATLAS — canli 3D ag topolojisi ve trafik haritasi */
     TAB_WARDEN,     /* WARDEN — IDS alarm merkezi */
     TAB_SIPHON,     /* SIPHON — paket yakalama ve analiz */
     TAB_SONAR,      /* SONAR — port ve servis tarayici */

@@ -88,6 +88,14 @@ static void nm_set_filter(const char *expr) {
   g_nm_flow_dirty = 1;
 }
 
+void gui_siphon_filter_ip(const char *ip) {
+  if (!ip || !ip[0]) return;
+  char expr[96];
+  snprintf(expr, sizeof(expr), "ip.addr == %s", ip);
+  nm_set_filter(expr);
+  g_active_tab = TAB_SIPHON;
+}
+
 static int nm_switch(int label_x, Rectangle r, int on, const char *label) {
   int hov = CheckCollisionPointRec(GetMousePosition(), r);
   int lmax = (int)r.x - label_x - 8;

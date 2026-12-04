@@ -163,7 +163,21 @@ static int           g_at_qpulse_tail = 0;
 
 static double        g_at_last_rate_ts = 0.0;
 
-/* Kalici 3D pozisyon & aktif nabiz listesi (GUI thread'i kullanir) */
+/* Kalici 3D pozisyon, sabit dis-hedef yuvasi & aktif nabiz listesi (GUI thread'i) */
+typedef struct {
+    int      occupied;
+    char     key[128];
+    char     ip[MAX_IP_LEN];
+    char     domain[96];
+    uint64_t last_bytes;
+    double   seen_mono;
+} AtExtSlot;
+
+static const int AT_EXT_SLOT_ORDER[ATLAS_MAX_EXT] = {
+    0, 7, 3, 10, 5, 12, 1, 8, 4, 11, 6, 13, 2, 9
+};
+
+static AtExtSlot     g_ext_slots[ATLAS_MAX_EXT];
 static AtPosCache    g_pos_cache[AT_POS_CAP];
 static int           g_pos_count = 0;
 static AtlasPulse    g_live_pulses[ATLAS_MAX_PULSES];
@@ -692,6 +706,7 @@ void atlas_init(void) {
     g_at_inited = 1;
     g_at_last_rate_ts = at_now_sec();
     memset(g_live_pulses, 0, sizeof(g_live_pulses));
+    memset(g_ext_slots, 0, sizeof(g_ext_slots));
     g_pos_count = 0;
     g_enrich_stop = 0;
     if (platform_thread_create(&g_enrich_thr, at_enrich_worker, NULL) == 0) {
@@ -720,6 +735,7 @@ void atlas_reset_traffic(void) {
     g_at_qpulse_tail = 0;
     platform_mutex_unlock(&g_at_lock);
     memset(g_live_pulses, 0, sizeof(g_live_pulses));
+    memset(g_ext_slots, 0, sizeof(g_ext_slots));
 }
 
 void atlas_note_dns_answer(const char *domain, const char *ipv4) {
@@ -1278,7 +1294,10 @@ void atlas_update(const ScanResults *scan,
         gw->radius = 1.05f;
     }
 
-    /* 5. Dis hedefler (siphon + arbiter birlestirilmis, rDNS/Org/GeoIP zenginlestirmeli) */
+    /* 5. Dis hedefler (siphon + arbiter birlestirilmis, sabit 3D yuva sabitlemeli) */
+    int ext_node_slot[ATLAS_MAX_NODES];
+    for (int i = 0; i < ATLAS_MAX_NODES; i++) ext_node_slot[i] = -1;
+
     if (show_external) {
         for (int o = 0; o < obs_n && en < AT_EXT_CAP; o++) {
             if (!arb_obs[o].domain[0] || at_is_local_dns_noise(arb_obs[o].domain))
@@ -1310,10 +1329,93 @@ void atlas_update(const ScanResults *scan,
         }
         if (en > 1) qsort(esnap, (size_t)en, sizeof(AtExtEntry), at_ext_cmp_desc);
 
-        int take = en < ATLAS_MAX_EXT ? en : ATLAS_MAX_EXT;
-        for (int i = 0; i < take && out->node_count < ATLAS_MAX_NODES; i++) {
+        /* Sabit yuva sabitleme: mevcut dis hedefler 3D halkada yer degistirmez */
+        int slot_esnap[ATLAS_MAX_EXT];
+        int used_e[AT_EXT_CAP];
+        for (int s = 0; s < ATLAS_MAX_EXT; s++) slot_esnap[s] = -1;
+        memset(used_e, 0, sizeof(used_e));
+
+        /* Gecis 1: Dolu yuvalari koru (key, IP veya domain eslesmesiyle) */
+        for (int s = 0; s < ATLAS_MAX_EXT; s++) {
+            if (!g_ext_slots[s].occupied) continue;
+            int match = -1;
+            for (int e = 0; e < en; e++) {
+                if (used_e[e]) continue;
+                int k_eq = (strcmp(g_ext_slots[s].key, esnap[e].key) == 0);
+                int i_eq = (g_ext_slots[s].ip[0] && esnap[e].ip[0] &&
+                            strcmp(g_ext_slots[s].ip, esnap[e].ip) == 0);
+                int d_eq = (g_ext_slots[s].domain[0] && esnap[e].domain[0] &&
+                            strcmp(g_ext_slots[s].domain, esnap[e].domain) == 0);
+                if (k_eq || i_eq || d_eq) {
+                    match = e;
+                    break;
+                }
+            }
+            if (match >= 0) {
+                slot_esnap[s] = match;
+                used_e[match] = 1;
+                snprintf(g_ext_slots[s].key, sizeof(g_ext_slots[s].key), "%.127s", esnap[match].key);
+                if (esnap[match].ip[0])
+                    snprintf(g_ext_slots[s].ip, sizeof(g_ext_slots[s].ip), "%.45s", esnap[match].ip);
+                if (esnap[match].domain[0])
+                    snprintf(g_ext_slots[s].domain, sizeof(g_ext_slots[s].domain), "%.95s", esnap[match].domain);
+                if (esnap[match].bytes > g_ext_slots[s].last_bytes || esnap[match].bps > 1.0f) {
+                    g_ext_slots[s].last_bytes = esnap[match].bytes;
+                    g_ext_slots[s].seen_mono  = now;
+                }
+            } else {
+                g_ext_slots[s].occupied = 0;
+            }
+        }
+
+        /* Gecis 2: Bos yuvalari dengeli dagilim sirasiyla yeni hedeflerle doldur */
+        for (int e = 0; e < en; e++) {
+            if (used_e[e]) continue;
+            int free_s = -1;
+            for (int k = 0; k < ATLAS_MAX_EXT; k++) {
+                int s = AT_EXT_SLOT_ORDER[k];
+                if (!g_ext_slots[s].occupied) { free_s = s; break; }
+            }
+            if (free_s < 0) break;
+            g_ext_slots[free_s].occupied   = 1;
+            snprintf(g_ext_slots[free_s].key, sizeof(g_ext_slots[free_s].key), "%.127s", esnap[e].key);
+            snprintf(g_ext_slots[free_s].ip, sizeof(g_ext_slots[free_s].ip), "%.45s", esnap[e].ip);
+            snprintf(g_ext_slots[free_s].domain, sizeof(g_ext_slots[free_s].domain), "%.95s", esnap[e].domain);
+            g_ext_slots[free_s].last_bytes = esnap[e].bytes;
+            g_ext_slots[free_s].seen_mono  = now;
+            slot_esnap[free_s] = e;
+            used_e[e] = 1;
+        }
+
+        /* Gecis 3: Tum yuvalar doluysa yalnizca >45 sn sessiz kalan yuvayi degistir */
+        for (int e = 0; e < en; e++) {
+            if (used_e[e]) continue;
+            if (esnap[e].bps < 1.0f && (now - esnap[e].last_ts > 15.0)) continue;
+            int stale_s = -1;
+            double oldest_mono = now - 45.0;
+            for (int s = 0; s < ATLAS_MAX_EXT; s++) {
+                if (g_ext_slots[s].occupied && g_ext_slots[s].seen_mono < oldest_mono) {
+                    oldest_mono = g_ext_slots[s].seen_mono;
+                    stale_s = s;
+                }
+            }
+            if (stale_s < 0) break;
+            g_ext_slots[stale_s].occupied   = 1;
+            snprintf(g_ext_slots[stale_s].key, sizeof(g_ext_slots[stale_s].key), "%.127s", esnap[e].key);
+            snprintf(g_ext_slots[stale_s].ip, sizeof(g_ext_slots[stale_s].ip), "%.45s", esnap[e].ip);
+            snprintf(g_ext_slots[stale_s].domain, sizeof(g_ext_slots[stale_s].domain), "%.95s", esnap[e].domain);
+            g_ext_slots[stale_s].last_bytes = esnap[e].bytes;
+            g_ext_slots[stale_s].seen_mono  = now;
+            slot_esnap[stale_s] = e;
+            used_e[e] = 1;
+        }
+
+        for (int s = 0; s < ATLAS_MAX_EXT && out->node_count < ATLAS_MAX_NODES; s++) {
+            int i = slot_esnap[s];
+            if (i < 0) continue;
             AtlasNode *nd = &out->nodes[out->node_count];
             int ni = out->node_count++;
+            ext_node_slot[ni] = s;
             out->ext_count++;
 
             snprintf(nd->key, sizeof(nd->key), "%.127s", esnap[i].key);
@@ -1553,9 +1655,11 @@ void atlas_update(const ScanResults *scan,
     }
 
     for (int k = 0; k < ext_n; k++) {
-        AtlasNode *nd = &out->nodes[ext_list[k]];
-        float ang = (float)k * (2.0f * (float)M_PI / (float)(ext_n > 0 ? ext_n : 1)) + 0.35f;
-        float rad = (ext_n <= 6) ? 3.8f : 4.9f;
+        int ni = ext_list[k];
+        AtlasNode *nd = &out->nodes[ni];
+        int slot = (ext_node_slot[ni] >= 0) ? ext_node_slot[ni] : k;
+        float ang = (float)slot * (2.0f * (float)M_PI / (float)ATLAS_MAX_EXT) + 0.35f;
+        float rad = 4.9f;
         float wy  = (layout == ATLAS_LAYOUT_TIERS) ? 6.6f : 6.1f;
         nd->tx = cosf(ang) * rad;
         nd->ty = wy + 0.45f * sinf(ang * 2.0f);

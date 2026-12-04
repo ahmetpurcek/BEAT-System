@@ -4,6 +4,8 @@
  * ve DNS/broadcast anomalilerini hafif eşik analiziyle tespit eder (Snort
  * mantığı, C ile). v2 (LAN katmanı): akış tablosundan her cihaz için
  * saldırı/kurban skoru ve tehdit durumu üretir (Tehdit Haritası).
+ * v3: duz metin kimlik bilgisi (HTTP Basic/FTP/POP3/IMAP/SMTP/Telnet) ve
+ * DHCP tabanli rogue DHCP / evil twin tespiti.
  */
 #ifndef WARDEN_H
 #define WARDEN_H
@@ -49,6 +51,8 @@
 #define IDS_F_ARPSPOOF   (1u << 5)     /* ARP zehirlenmesi / spoof */
 #define IDS_F_DNS        (1u << 6)     /* DNS anomalisi */
 #define IDS_F_TUNNEL     (1u << 7)     /* DNS tunel / DGA (C2) */
+#define IDS_F_CRED       (1u << 8)     /* duz metin kimlik bilgisi sizintisi */
+#define IDS_F_DHCP       (1u << 9)     /* rogue DHCP / evil twin / MITM */
 
 /* ========== GUI için düz alert yapısı ========== */
 typedef struct {

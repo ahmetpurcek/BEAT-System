@@ -50,6 +50,9 @@ typedef struct {
     uint32_t dhcp_yiaddr;       /* kiralanan IP */
     uint8_t  dhcp_chaddr[6];    /* istemci MAC */
     char     dhcp_hostname[64]; /* istemci adi (opsiyon 12) */
+    uint8_t  dhcp_msgtype;      /* opsiyon 53: 1=DISCOVER 2=OFFER 3=REQ 5=ACK */
+    uint32_t dhcp_server_id;    /* opsiyon 54: sunucu kimligi (0=yok) */
+    uint32_t dhcp_router;       /* opsiyon 3: dagitilan ag gecidi (0=yok) */
 } IdsPktInfo;
 
 static int ids_dns_name(const uint8_t *d, int dlen, int off, char *out, int outlen);
@@ -169,6 +172,21 @@ static void ids_parse_pkt(const PacketRecord *pkt, IdsPktInfo *pi) {
                     if (opt == 12 && ol > 0 && ol < (int)sizeof(pi->dhcp_hostname)) {
                         memcpy(pi->dhcp_hostname, pay + o + 2, ol);
                         pi->dhcp_hostname[ol] = '\0';
+                    }
+                    /* Evil twin/rogue DHCP: mesaj tipi, sunucu kimligi ve
+                     * dagitilan ag gecidi (ilk router) ayristirilir. */
+                    if (opt == 53 && ol == 1) {
+                        pi->dhcp_msgtype = pay[o + 2];
+                    } else if (opt == 54 && ol == 4) {
+                        pi->dhcp_server_id =
+                            ((uint32_t)pay[o + 2] << 24) |
+                            ((uint32_t)pay[o + 3] << 16) |
+                            ((uint32_t)pay[o + 4] << 8) | pay[o + 5];
+                    } else if (opt == 3 && ol >= 4 && !pi->dhcp_router) {
+                        pi->dhcp_router =
+                            ((uint32_t)pay[o + 2] << 24) |
+                            ((uint32_t)pay[o + 3] << 16) |
+                            ((uint32_t)pay[o + 4] << 8) | pay[o + 5];
                     }
                     o += 2 + ol;
                 }
@@ -926,6 +944,8 @@ static uint32_t ids_sev_points(const char *sev) {
 /* İmza adı -> host tehdit bayrağı (IDS_F_*) */
 static uint32_t ids_sig_flags(const char *sig) {
     if (!sig) return IDS_F_SCAN;
+    if (strstr(sig, "Kimlik Bilgisi")) return IDS_F_CRED;
+    if (strstr(sig, "DHCP")) return IDS_F_DHCP;
     if (strstr(sig, "Brute")) return IDS_F_BRUTEFORCE;
     if (strstr(sig, "Tarama") || strstr(sig, "Sweep")) return IDS_F_SCAN;
     if (strstr(sig, "Flood") || strstr(sig, "DDoS") ||
@@ -2488,6 +2508,741 @@ static void ids_malport_feed(const IdsPktInfo *pi) {
     }
 }
 
+/* ==================================================================
+ *   DUZ METIN KIMLIK BILGISI (CLEARTEXT CREDENTIAL) DEDEKTORU
+ *   Sifrelenmemis protokollerde tasinan kullanici adi/parola alanlarini
+ *   payload icinde arar (yeni alarm sinifi):
+ *     - HTTP Basic / Proxy Basic  (Authorization header, base64)
+ *     - FTP  USER/PASS            (21)
+ *     - POP3 USER/PASS            (110)
+ *     - IMAP LOGIN                (143)
+ *     - SMTP AUTH PLAIN / LOGIN   (25, 587)
+ *     - Telnet login/password     (23, IAC temizlenir)
+ *   Parola duz metni HICBIR ZAMAN alarm kaydina yazilmaz; kayitta yalnizca
+ *   kullanici adi + maskeli parola + parola uzunlugu bulunur.
+ * ================================================================== */
+
+#define CW_SCAN_MAX     2048   /* payload'in taranan azami bayti */
+#define CW_SESS_MAX     64     /* eszamanli kimlik bilgisi oturumu */
+#define CW_SESS_TTL     120    /* oturum sessizlik zaman asimi (sn) */
+#define CW_USER_MAX     32
+#define CW_SECRET_MAX   128
+
+typedef struct {
+    uint32_t client_ip;
+    uint32_t server_ip;
+    uint16_t client_port;
+    uint16_t server_port;
+    char     proto[8];           /* FTP / POP3 / SMTP / TELNET */
+    char     user[CW_USER_MAX];
+    char     line[CW_SECRET_MAX];/* Telnet: parca parca gelen satir */
+    int      line_len;
+    int      login_prompt;       /* Telnet: login istemi goruldu */
+    int      pass_prompt;        /* Telnet: parola istemi goruldu */
+    int      got_user;
+    int      got_pass;
+    int      auth_login_step;    /* SMTP AUTH LOGIN: 1=user 2=pass 3=PLAIN blob */
+    time_t   ts;
+    int      active;
+} CwSession;
+
+static CwSession g_cw_sess[CW_SESS_MAX];
+static int g_cw_sess_count = 0;
+
+/* Oturum bul/olustur; dolduysa en eski kayit geri donusturulur. */
+static CwSession *cw_session_get(uint32_t cip, uint32_t sip, uint16_t cport,
+                                 uint16_t sport, const char *proto, int create) {
+    time_t now = time(NULL);
+    for (int i = 0; i < g_cw_sess_count; i++) {
+        CwSession *s = &g_cw_sess[i];
+        if (!s->active) continue;
+        if (now - s->ts > CW_SESS_TTL) { s->active = 0; continue; }
+        if (s->client_ip == cip && s->server_ip == sip &&
+            s->client_port == cport && s->server_port == sport &&
+            strcmp(s->proto, proto) == 0)
+            return s;
+    }
+    if (!create) return NULL;
+    CwSession *s = NULL;
+    if (g_cw_sess_count < CW_SESS_MAX) {
+        s = &g_cw_sess[g_cw_sess_count++];
+    } else {
+        s = &g_cw_sess[0];
+        for (int i = 1; i < g_cw_sess_count; i++)
+            if (g_cw_sess[i].ts < s->ts) s = &g_cw_sess[i];
+    }
+    memset(s, 0, sizeof(*s));
+    s->client_ip = cip;
+    s->server_ip = sip;
+    s->client_port = cport;
+    s->server_port = sport;
+    snprintf(s->proto, sizeof(s->proto), "%s", proto);
+    s->ts = now;
+    s->active = 1;
+    return s;
+}
+
+/* Buyuk/kucuk harf duyarsiz substring arama (payload NUL ile bitmez). */
+static const uint8_t *cw_find_ci(const uint8_t *h, int hlen, const char *needle) {
+    int nl = (int)strlen(needle);
+    if (nl <= 0 || hlen < nl) return NULL;
+    for (int i = 0; i + nl <= hlen; i++) {
+        int k = 0;
+        while (k < nl) {
+            int a = h[i + k];
+            int b = (unsigned char)needle[k];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a != b) break;
+            k++;
+        }
+        if (k == nl) return h + i;
+    }
+    return NULL;
+}
+
+static int cw_b64_val(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* Toleransli base64 cozucu: bosluk atlar, ilk '=' sonunda durur. */
+static int cw_b64_decode(const uint8_t *in, int inlen, char *out, int outlen) {
+    unsigned char q[4];
+    int qn = 0, w = 0;
+    if (outlen <= 0) return 0;
+    for (int i = 0; i < inlen && w < outlen - 1; i++) {
+        int c = in[i];
+        int v;
+        if (c == '=') break;
+        v = cw_b64_val(c);
+        if (v < 0) {
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+            break;
+        }
+        q[qn++] = (unsigned char)v;
+        if (qn == 4) {
+            out[w++] = (char)((q[0] << 2) | (q[1] >> 4));
+            if (w < outlen - 1)
+                out[w++] = (char)(((q[1] & 0x0F) << 4) | (q[2] >> 2));
+            if (w < outlen - 1)
+                out[w++] = (char)(((q[2] & 0x03) << 6) | q[3]);
+            qn = 0;
+        }
+    }
+    if (qn >= 2 && w < outlen - 1) {
+        out[w++] = (char)((q[0] << 2) | (q[1] >> 4));
+        if (qn == 3 && w < outlen - 1)
+            out[w++] = (char)(((q[1] & 0x0F) << 4) | (q[2] >> 2));
+    }
+    out[w] = '\0';
+    return w;
+}
+
+/* Ad alanini yazdirilabilir ASCII'ye indirger (kontrol/8-bit -> '?'). */
+static void cw_clean_user(const char *src, int srclen, char *out, int outlen) {
+    int w = 0;
+    if (!src || !out || outlen <= 0) return;
+    if (srclen < 0) srclen = (int)strlen(src);
+    while (srclen > 0 && (src[0] == '"' || src[0] == '\'')) { src++; srclen--; }
+    while (srclen > 0 && (src[srclen - 1] == '"' || src[srclen - 1] == '\''))
+        srclen--;
+    for (int i = 0; i < srclen && w < outlen - 1; i++) {
+        unsigned char c = (unsigned char)src[i];
+        out[w++] = (c >= 0x20 && c < 0x7F) ? (char)c : '?';
+    }
+    out[w] = '\0';
+}
+
+/* Kimlik bilgisi alarmi: parola asla yazilmaz, yalnizca maskeli uzunluk. */
+static void cw_raise(const char *sig, const char *proto, const IdsPktInfo *pi,
+                     const char *user, int user_len, int secret_len,
+                     uint32_t server_ip, uint16_t server_port) {
+    char desc[128];
+    char u[CW_USER_MAX];
+    char srv[24];
+    char key[96];
+    IdsTracker *t;
+
+    cw_clean_user(user, user_len, u, sizeof(u));
+    if (!u[0]) snprintf(u, sizeof(u), "?");
+    ids_ip_to_str(server_ip, srv, sizeof(srv));
+    if (secret_len < 0) secret_len = 0;
+    if (secret_len > 99) secret_len = 99;
+
+    snprintf(desc, sizeof(desc),
+             "%s | kullanici=%s parola=******** (%d kr) | sunucu %s:%u",
+             proto, u, secret_len, srv, (unsigned)server_port);
+
+    snprintf(key, sizeof(key), "CRED|%s|%u|%u", proto, pi->src_ip, pi->dst_ip);
+    t = ids_tracker_get(key);
+    if (!t) return;
+    ids_tracker_bump(t, 0);
+    if (!ids_tracker_can_alert(t)) return;
+    ids_raise_alert_ev(sig, "YUKSEK", SCORE_YUKSEK, pi, desc,
+                       IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET);
+}
+
+/* Bir sonraki boslukla ayrilmis/tirnakli token'i okur. */
+static int cw_token(const uint8_t *p, int n, int *off, char *out, int outlen) {
+    int i = *off, w = 0, quoted = 0;
+    while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
+    if (i >= n) return 0;
+    if (p[i] == '"') { quoted = 1; i++; }
+    while (i < n) {
+        uint8_t c = p[i];
+        if (quoted) {
+            if (c == '\\' && i + 1 < n) { i++; c = p[i]; }
+            else if (c == '"') { i++; break; }
+        } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            break;
+        }
+        if (w < outlen - 1)
+            out[w++] = (char)((c >= 0x20 && c < 0x7F) ? c : '?');
+        i++;
+    }
+    out[w] = '\0';
+    *off = i;
+    return w > 0;
+}
+
+/* Satir basindaki komutu (USER/PASS/AUTH...) buyuk-kucuk harf duyarsiz
+ * eslestirir; degerin ofset/uzunlugunu dondurur. */
+static int cw_line_cmd(const uint8_t *p, int n, const char *cmd,
+                       int *voff, int *vlen) {
+    int cl = (int)strlen(cmd);
+    int i = 0;
+    while (i < n && (p[i] == '\r' || p[i] == '\n' ||
+                     p[i] == ' ' || p[i] == '\t')) i++;
+    if (n - i < cl) return 0;
+    for (int k = 0; k < cl; k++) {
+        int a = p[i + k];
+        int b = (unsigned char)cmd[k];
+        if (a >= 'a' && a <= 'z') a -= 32;
+        if (a != b) return 0;
+    }
+    i += cl;
+    if (i < n && p[i] != ' ' && p[i] != '\t') return 0;
+    while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
+    *voff = i;
+    *vlen = 0;
+    while (i + *vlen < n && p[i + *vlen] != '\r' && p[i + *vlen] != '\n')
+        (*vlen)++;
+    while (*vlen > 0 &&
+           (p[i + *vlen - 1] == ' ' || p[i + *vlen - 1] == '\t'))
+        (*vlen)--;
+    return (*vlen > 0);
+}
+
+/* HTTP Basic / Proxy Basic: Authorization header'indaki base64 cozulur. */
+static void cw_check_http(const IdsPktInfo *pi, const uint8_t *p, int n) {
+    static const char *k_hdr[2] = { "Authorization:", "Proxy-Authorization:" };
+    char dec[CW_SECRET_MAX];
+    char sig[64];
+
+    for (int h = 0; h < 2; h++) {
+        const uint8_t *pos = cw_find_ci(p, n, k_hdr[h]);
+        if (!pos) continue;
+        int off = (int)(pos - p) + (int)strlen(k_hdr[h]);
+        if (off >= n) continue;
+        const uint8_t *sch = cw_find_ci(p + off, n - off, "basic");
+        if (!sch) continue;
+        int sp = (int)(sch - (p + off));
+        if (sp > 8) continue;          /* sema header degerinin basinda olmali */
+        int i = off + sp + 5;
+        while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
+        int start = i;
+        while (i < n && p[i] != '\r' && p[i] != '\n') i++;
+        if (i - start < 4 || i - start >= (int)sizeof(dec) * 2) continue;
+        int dn = cw_b64_decode(p + start, i - start, dec, sizeof(dec));
+        if (dn < 3) continue;
+        char *colon = (char *)memchr(dec, ':', dn);
+        if (!colon) continue;
+        snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (HTTP Basic)");
+        cw_raise(sig, "HTTP Basic", pi, dec, (int)(colon - dec),
+                 dn - (int)(colon - dec) - 1, pi->dst_ip, pi->dst_port);
+        return;
+    }
+}
+
+/* FTP/POP3: USER ile ogrenilen ad, PASS satirinda parola ile eslesir. */
+static void cw_check_userpass(const IdsPktInfo *pi, const uint8_t *p, int n,
+                              const char *proto, uint16_t port) {
+    int voff = 0, vlen = 0;
+    char sig[64];
+    if (pi->dst_port != port) return;
+
+    CwSession *s = cw_session_get(pi->src_ip, pi->dst_ip, pi->src_port,
+                                  pi->dst_port, proto, 1);
+    if (!s) return;
+    s->ts = time(NULL);
+
+    if (cw_line_cmd(p, n, "USER", &voff, &vlen)) {
+        cw_clean_user((const char *)p + voff, vlen, s->user, sizeof(s->user));
+        s->got_user = s->user[0] ? 1 : 0;
+        return;
+    }
+    if (cw_line_cmd(p, n, "PASS", &voff, &vlen)) {
+        snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (%s)", proto);
+        cw_raise(sig, proto, pi, s->got_user ? s->user : "",
+                 s->got_user ? (int)strlen(s->user) : 0, vlen,
+                 pi->dst_ip, pi->dst_port);
+    }
+}
+
+/* IMAP: tek satirda gelen "<tag> LOGIN kullanici parola" komutu. */
+static void cw_check_imap(const IdsPktInfo *pi, const uint8_t *p, int n) {
+    const uint8_t *lg;
+    char u[CW_USER_MAX], pw[CW_SECRET_MAX];
+    char sig[64];
+    int off;
+    if (pi->dst_port != 143) return;
+    lg = cw_find_ci(p, n, " login ");
+    if (!lg) return;
+    off = (int)(lg - p) + 7;
+    if (!cw_token(p, n, &off, u, sizeof(u))) return;
+    if (!cw_token(p, n, &off, pw, sizeof(pw))) return;
+    if (!u[0] || !pw[0]) return;
+    snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (IMAP)");
+    cw_raise(sig, "IMAP", pi, u, (int)strlen(u), (int)strlen(pw),
+             pi->dst_ip, pi->dst_port);
+}
+
+/* SMTP AUTH PLAIN blob'u: [authzid] NUL authcid NUL passwd */
+static void cw_smtp_plain(const IdsPktInfo *pi, const uint8_t *p, int n) {
+    char dec[CW_SECRET_MAX];
+    char sig[64];
+    int f[3], fn = 1;
+    int dn = cw_b64_decode(p, n, dec, sizeof(dec));
+    if (dn <= 0) return;
+    f[0] = 0;
+    for (int i = 0; i < dn && fn < 3; i++) {
+        if (dec[i] == '\0') f[fn++] = i + 1;
+    }
+    if (fn < 3) return;
+    int ustart = f[fn - 2];
+    int pstart = f[fn - 1];
+    if (pstart >= dn) return;
+    int ulen = (int)strlen(dec + ustart);
+    int plen = (int)strlen(dec + pstart);
+    if (plen <= 0) return;
+    snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (SMTP AUTH)");
+    cw_raise(sig, "SMTP AUTH", pi, dec + ustart, ulen, plen,
+             pi->dst_ip, pi->dst_port);
+}
+
+/* SMTP: AUTH PLAIN (tek satir) veya AUTH LOGIN (base64 satirlari).
+ * Sunucunun 334 meydan okumasi hangi alanin beklendigini senkronlar;
+ * bazi istemciler kullanici adini ilk yanitta (AUTH LOGIN <b64>) yollar. */
+static void cw_check_smtp(const IdsPktInfo *pi, const uint8_t *p, int n) {
+    int voff = 0, vlen = 0, off, end, dn;
+    char mech[16];
+    char dec[CW_SECRET_MAX];
+    char sig[64];
+    int is_srv = (pi->src_port == 25 || pi->src_port == 587);
+    int is_cli = (pi->dst_port == 25 || pi->dst_port == 587);
+    CwSession *s;
+    if (!is_srv && !is_cli) return;
+
+    /* Sunucu -> istemci: 334 meydan okumasi alan sirasini belirler. */
+    if (is_srv) {
+        s = cw_session_get(pi->dst_ip, pi->src_ip, pi->dst_port,
+                           pi->src_port, "SMTP", 1);
+        if (!s) return;
+        const uint8_t *ch = cw_find_ci(p, n, "334");
+        if (!ch) return;
+        int coff = (int)(ch - p) + 3;
+        while (coff < n && (p[coff] == ' ' || p[coff] == '\t')) coff++;
+        end = coff;
+        while (end < n && p[end] != '\r' && p[end] != '\n') end++;
+        dn = cw_b64_decode(p + coff, end - coff, dec, sizeof(dec));
+        if (dn > 0) {
+            if (cw_find_ci((const uint8_t *)dec, dn, "assword"))
+                s->auth_login_step = 2;
+            else if (cw_find_ci((const uint8_t *)dec, dn, "sername"))
+                s->auth_login_step = 1;
+        }
+        return;
+    }
+
+    s = cw_session_get(pi->src_ip, pi->dst_ip, pi->src_port,
+                       pi->dst_port, "SMTP", 1);
+    if (!s) return;
+    s->ts = time(NULL);
+
+    if (cw_line_cmd(p, n, "AUTH", &voff, &vlen)) {
+        off = voff;
+        if (!cw_token(p, n, &off, mech, sizeof(mech))) return;
+        if (!strcmp(mech, "PLAIN") || !strcmp(mech, "plain")) {
+            int bstart = off;
+            while (bstart < n && (p[bstart] == ' ' || p[bstart] == '\t'))
+                bstart++;
+            int bend = bstart;
+            while (bend < n && p[bend] != '\r' && p[bend] != '\n') bend++;
+            if (bend > bstart) cw_smtp_plain(pi, p + bstart, bend - bstart);
+            else s->auth_login_step = 3;   /* blob sonraki satirda */
+        } else if (!strcmp(mech, "LOGIN") || !strcmp(mech, "login")) {
+            int bstart = off;
+            while (bstart < n && (p[bstart] == ' ' || p[bstart] == '\t'))
+                bstart++;
+            int bend = bstart;
+            while (bend < n && p[bend] != '\r' && p[bend] != '\n') bend++;
+            s->auth_login_step = 1;
+            if (bend > bstart) {           /* ilk yanitta kullanici adi */
+                dn = cw_b64_decode(p + bstart, bend - bstart, dec,
+                                   sizeof(dec));
+                if (dn > 0) {
+                    cw_clean_user(dec, dn, s->user, sizeof(s->user));
+                    s->got_user = s->user[0] ? 1 : 0;
+                    s->auth_login_step = 2;
+                }
+            }
+        } else {
+            s->auth_login_step = 0;
+        }
+        return;
+    }
+
+    if (s->auth_login_step == 0) return;
+    off = 0;
+    while (off < n && (p[off] == '\r' || p[off] == '\n')) off++;
+    end = off;
+    while (end < n && p[end] != '\r' && p[end] != '\n') end++;
+    if (end <= off) return;
+    for (int i = off; i < end; i++) {
+        if (p[i] != '=' && cw_b64_val(p[i]) < 0) {
+            s->auth_login_step = 0;   /* base64 degil: komut akisi */
+            return;
+        }
+    }
+    if (s->auth_login_step == 3) {
+        cw_smtp_plain(pi, p + off, end - off);
+        s->auth_login_step = 0;
+    } else if (s->auth_login_step == 1) {
+        dn = cw_b64_decode(p + off, end - off, dec, sizeof(dec));
+        if (dn <= 0) { s->auth_login_step = 0; return; }
+        cw_clean_user(dec, dn, s->user, sizeof(s->user));
+        s->got_user = s->user[0] ? 1 : 0;
+        s->auth_login_step = 2;
+    } else {
+        const char *uname = s->got_user ? s->user : "";
+        dn = cw_b64_decode(p + off, end - off, dec, sizeof(dec));
+        if (dn <= 0) { s->auth_login_step = 0; return; }
+        /* Hizalanma bozuksa parolayi kullanici adi alanina yazma */
+        if (s->got_user && (int)strlen(s->user) == dn &&
+            memcmp(s->user, dec, dn) == 0)
+            uname = "";
+        snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (SMTP AUTH)");
+        cw_raise(sig, "SMTP AUTH", pi, uname,
+                 uname[0] ? (int)strlen(uname) : 0, dn,
+                 pi->dst_ip, pi->dst_port);
+        s->auth_login_step = 0;
+    }
+}
+
+/* Telnet IAC (0xFF) müzakeresini temizler; SB alt-akislari atlanir. */
+static int cw_telnet_clean(const uint8_t *in, int n, uint8_t *out, int outlen) {
+    int i = 0, w = 0;
+    while (i < n && w < outlen) {
+        uint8_t c = in[i];
+        if (c == 0xFF) {
+            if (i + 1 >= n) break;
+            uint8_t cmd = in[i + 1];
+            if (cmd == 0xFA) {              /* SB ... IAC SE */
+                i += 2;
+                while (i + 1 < n && !(in[i] == 0xFF && in[i + 1] == 0xF0))
+                    i++;
+                i += 2;
+                continue;
+            }
+            if (cmd >= 0xFB && cmd <= 0xFE) { i += 3; continue; }
+            i += 2;
+            continue;
+        }
+        out[w++] = c;
+        i++;
+    }
+    return w;
+}
+
+/* Telnet: sunucu istemleri izlenir, istemci satiri CR/LF'te tamamlanir. */
+static void cw_check_telnet(const IdsPktInfo *pi, const uint8_t *p, int n) {
+    uint8_t clean[CW_SCAN_MAX];
+    char sig[64];
+    int cn;
+    if (pi->src_port != 23 && pi->dst_port != 23) return;
+    if (n > CW_SCAN_MAX) n = CW_SCAN_MAX;
+    cn = cw_telnet_clean(p, n, clean, (int)sizeof(clean) - 1);
+    if (cn <= 0) return;
+    clean[cn] = '\0';
+
+    if (pi->src_port == 23) {
+        CwSession *s = cw_session_get(pi->dst_ip, pi->src_ip, pi->dst_port,
+                                      pi->src_port, "TELNET", 1);
+        int kind = 0;   /* paketteki SON istem gecerli: 1=kullanici 2=parola */
+        if (!s) return;
+        s->ts = time(NULL);
+        for (int i = 0; i < cn; i++) {
+            if (cw_find_ci(clean + i, cn - i, "login:") == clean + i ||
+                cw_find_ci(clean + i, cn - i, "username:") == clean + i ||
+                cw_find_ci(clean + i, cn - i, "user:") == clean + i)
+                kind = 1;
+            else if (cw_find_ci(clean + i, cn - i, "password:") == clean + i ||
+                     cw_find_ci(clean + i, cn - i, "passcode:") == clean + i)
+                kind = 2;
+        }
+        if (kind == 1) {          /* yeni oturum / basarisiz deneme dongusu */
+            s->login_prompt = 1;
+            s->pass_prompt = 0;
+            s->got_user = 0;
+        } else if (kind == 2) {
+            s->pass_prompt = 1;
+            s->login_prompt = 0;
+        }
+        return;
+    }
+
+    CwSession *s = cw_session_get(pi->src_ip, pi->dst_ip, pi->src_port,
+                                  pi->dst_port, "TELNET", 1);
+    if (!s) return;
+    s->ts = time(NULL);
+    for (int i = 0; i < cn; i++) {
+        uint8_t c = clean[i];
+        if (c == '\r' || c == '\n' || c == 0) {
+            if (s->line_len > 0) {
+                if (s->pass_prompt && !s->got_user) {
+                    snprintf(sig, sizeof(sig),
+                             "Duz Metin Kimlik Bilgisi (Telnet)");
+                    cw_raise(sig, "Telnet", pi, "", 0, s->line_len,
+                             pi->dst_ip, pi->dst_port);
+                    s->got_user = 1;   /* tekrar alarmi engelle */
+                } else if (s->pass_prompt) {
+                    snprintf(sig, sizeof(sig),
+                             "Duz Metin Kimlik Bilgisi (Telnet)");
+                    cw_raise(sig, "Telnet", pi,
+                             s->got_user ? s->user : "",
+                             s->got_user ? (int)strlen(s->user) : 0,
+                             s->line_len, pi->dst_ip, pi->dst_port);
+                    s->got_user = 1;
+                } else if (s->login_prompt) {
+                    cw_clean_user(s->line, s->line_len, s->user,
+                                  sizeof(s->user));
+                    s->got_user = s->user[0] ? 1 : 0;
+                    s->login_prompt = 0;
+                    s->pass_prompt = 1;
+                }
+                s->line_len = 0;
+            }
+            continue;
+        }
+        if (c < 0x20 || c > 0x7E) continue;
+        if (s->line_len < (int)sizeof(s->line) - 1)
+            s->line[s->line_len++] = (char)c;
+    }
+}
+
+/* Tum protokoller: tek giris noktasi. */
+static void ids_check_cleartext_creds(const IdsPktInfo *pi) {
+    const uint8_t *p = pi->payload;
+    int n;
+    if (!p || pi->payload_len <= 0) return;
+    if (!pi->is_tcp) return;
+    n = pi->payload_len;
+    if (n > CW_SCAN_MAX) n = CW_SCAN_MAX;
+
+    cw_check_http(pi, p, n);          /* port bagimsiz */
+    if (pi->dst_port == 21)       cw_check_userpass(pi, p, n, "FTP", 21);
+    else if (pi->dst_port == 110) cw_check_userpass(pi, p, n, "POP3", 110);
+    else if (pi->dst_port == 143) cw_check_imap(pi, p, n);
+    else if (pi->dst_port == 25 || pi->dst_port == 587)
+        cw_check_smtp(pi, p, n);
+    if (pi->src_port == 23 || pi->dst_port == 23)
+        cw_check_telnet(pi, p, n);
+}
+
+/* ==================================================================
+ *   SAHTE DHCP / EVIL TWIN DEDEKTORU (yeni tespit sinifi)
+ *   Veri kaynagi DHCP sunucu yanitlari (BOOTREPLY + OFFER/ACK); ARP
+ *   spoof mantigindan tamamen ayridir.
+ *     - Ayni L2 agda birden fazla DHCP sunucu kimligi (opsiyon 54)
+ *     - Dagitilan ag gecidi (opsiyon 3) gercek ag gecidinden farkli
+ *     - Ag gecidi kimligini kullanan sunucunun IP/MAC uyusmazligi
+ *     - Ayni sunucu kimligi icin L2 kaynak MAC degisimi
+ * ================================================================== */
+
+#define IDS_DHCP_SRV_MAX  8
+#define IDS_DHCP_SRV_TTL  900   /* sunucu kaydi zaman asimi (sn) */
+
+typedef struct {
+    uint32_t server_id;      /* opsiyon 54 (yoksa kaynak IP) */
+    uint32_t src_ip;
+    uint8_t  mac[6];         /* ilk gorulen L2 kaynak */
+    uint32_t router_ip;      /* opsiyon 3 */
+    uint32_t replies;
+    time_t   first_seen;
+    time_t   last_seen;
+    time_t   mac_alert;
+    int      active;
+} IdsDhcpSrv;
+
+static IdsDhcpSrv g_dhcp_srv[IDS_DHCP_SRV_MAX];
+static int g_dhcp_srv_count = 0;
+
+static void ids_check_dhcp(const IdsPktInfo *pi) {
+    time_t now = time(NULL);
+    char sid_s[24], gw_s[24], rtr_s[24], a_s[24], b_s[24];
+    char desc[192];
+    char key[96];
+    IdsTracker *t;
+    int idx = -1, active = 0;
+    uint32_t sid;
+
+    if (!pi->is_udp || pi->dhcp_op != 2) return;            /* BOOTREPLY */
+    if (pi->dhcp_msgtype != 2 && pi->dhcp_msgtype != 5) return; /* OFFER/ACK */
+    sid = pi->dhcp_server_id ? pi->dhcp_server_id : pi->src_ip;
+    if (!sid) return;
+
+    /* Sunucu kaydi: kimlige gore tekillestir, TTL ile dusur. */
+    for (int i = 0; i < g_dhcp_srv_count; i++) {
+        IdsDhcpSrv *s = &g_dhcp_srv[i];
+        if (!s->active) continue;
+        if (now - s->last_seen > IDS_DHCP_SRV_TTL) { s->active = 0; continue; }
+        if (s->server_id == sid) idx = i;
+    }
+
+    if (idx < 0) {
+        IdsDhcpSrv *s;
+        if (g_dhcp_srv_count < IDS_DHCP_SRV_MAX) {
+            s = &g_dhcp_srv[g_dhcp_srv_count++];
+        } else {
+            s = &g_dhcp_srv[0];
+            for (int i = 1; i < g_dhcp_srv_count; i++)
+                if (g_dhcp_srv[i].last_seen < s->last_seen) s = &g_dhcp_srv[i];
+        }
+        memset(s, 0, sizeof(*s));
+        s->server_id = sid;
+        s->src_ip = pi->src_ip;
+        memcpy(s->mac, pi->src_mac, 6);
+        s->router_ip = pi->dhcp_router;
+        s->first_seen = now;
+        s->last_seen = now;
+        s->replies = 1;
+        s->active = 1;
+        idx = (int)(s - g_dhcp_srv);
+    } else {
+        IdsDhcpSrv *s = &g_dhcp_srv[idx];
+        s->last_seen = now;
+        s->replies++;
+        if (pi->dhcp_router) s->router_ip = pi->dhcp_router;
+        s->src_ip = pi->src_ip;
+        /* Ayni sunucu kimligi, farkli L2 kaynak MAC: evil twin/MITM.
+         * Degisim bir kez raporlanir, taban MAC guncellenir. */
+        if (!ids_mac_zero(s->mac) && !ids_mac_zero(pi->src_mac) &&
+            memcmp(s->mac, pi->src_mac, 6) != 0) {
+            if (now - s->mac_alert >= IDS_ALERT_COOLDOWN * 5) {
+                ids_ip_to_str(sid, sid_s, sizeof(sid_s));
+                ids_ip_to_str(s->router_ip, rtr_s, sizeof(rtr_s));
+                snprintf(desc, sizeof(desc),
+                         "DHCP sunucu kimligi %s icin kaynak MAC "
+                         "%02x:%02x:%02x:%02x:%02x:%02x -> "
+                         "%02x:%02x:%02x:%02x:%02x:%02x degisti "
+                         "(dagitilan ag gecidi %s) - evil twin/MITM suphesi",
+                         sid_s,
+                         s->mac[0], s->mac[1], s->mac[2],
+                         s->mac[3], s->mac[4], s->mac[5],
+                         pi->src_mac[0], pi->src_mac[1], pi->src_mac[2],
+                         pi->src_mac[3], pi->src_mac[4], pi->src_mac[5],
+                         rtr_s);
+                snprintf(key, sizeof(key), "DHCP|MAC|%u", sid);
+                t = ids_tracker_get(key);
+                ids_raise_or_update("DHCP Sunucu MAC Degisimi (Evil Twin)",
+                                    "KRITIK", SCORE_KRITIK, pi, desc,
+                                    IDS_EV_THRESHOLD_MET | IDS_EV_REPEATED, t);
+                s->mac_alert = now;
+            }
+            memcpy(s->mac, pi->src_mac, 6);
+        }
+    }
+
+    /* (1) Rogue DHCP: ayni L2 agda birden fazla aktif sunucu kimligi. */
+    {
+        uint32_t first_other = 0;
+        for (int i = 0; i < g_dhcp_srv_count; i++) {
+            if (!g_dhcp_srv[i].active) continue;
+            active++;
+            if (g_dhcp_srv[i].server_id != sid && !first_other)
+                first_other = g_dhcp_srv[i].server_id;
+        }
+        if (active >= 2 && first_other) {
+            /* Sabit sira: ayni olay icin aciklama metni degismesin
+             * (aksi halde dedup eslesmez ve her pakette yeni satir acilir). */
+            uint32_t lo = (first_other < sid) ? first_other : sid;
+            uint32_t hi = (first_other < sid) ? sid : first_other;
+            ids_ip_to_str(lo, a_s, sizeof(a_s));
+            ids_ip_to_str(hi, b_s, sizeof(b_s));
+            snprintf(desc, sizeof(desc),
+                     "Ayni agda %d DHCP sunucusu yanit veriyor: %s ve %s "
+                     "- rogue DHCP / sahte DHCP sunucusu", active, a_s, b_s);
+            snprintf(key, sizeof(key), "DHCP|ROGUE");
+            t = ids_tracker_get(key);
+            ids_raise_or_update("Sahte DHCP Sunucusu (Rogue DHCP)", "KRITIK",
+                                SCORE_KRITIK, pi, desc,
+                                IDS_EV_THRESHOLD_MET | IDS_EV_REPEATED, t);
+        }
+    }
+
+    /* (2) Dagitilan ag gecidi (opsiyon 3) gercek ag gecidinden farkli:
+     * klasik evil twin (saldirgan kendini gateway olarak dagitir). */
+    if (pi->dhcp_router && g_gateway_ip && pi->dhcp_router != g_gateway_ip) {
+        ids_ip_to_str(pi->dhcp_router, rtr_s, sizeof(rtr_s));
+        ids_ip_to_str(g_gateway_ip, gw_s, sizeof(gw_s));
+        ids_ip_to_str(sid, sid_s, sizeof(sid_s));
+        if (pi->dhcp_router == sid)
+            snprintf(desc, sizeof(desc),
+                     "DHCP %s kendini ag gecidi (%s) olarak dagitiyor; "
+                     "gercek ag gecidi %s - evil twin", sid_s, rtr_s, gw_s);
+        else
+            snprintf(desc, sizeof(desc),
+                     "DHCP %s farkli ag gecidi dagitiyor: %s (gercek %s) "
+                     "- evil twin/yanlis yapilandirma", sid_s, rtr_s, gw_s);
+        snprintf(key, sizeof(key), "DHCP|GW|%u", sid);
+        t = ids_tracker_get(key);
+        ids_raise_or_update("DHCP Sahte Ag Gecidi (Evil Twin)", "KRITIK",
+                            SCORE_KRITIK, pi, desc,
+                            IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET, t);
+    }
+
+    /* (3) Ag gecidi kimligini kullanan sunucunun IP/MAC uyusmazligi. */
+    if (g_gateway_ip && sid == g_gateway_ip) {
+        int ip_mis = (pi->src_ip != sid);
+        int mac_mis = (g_gateway_mac_valid && !ids_mac_zero(g_gateway_mac) &&
+                       !ids_mac_zero(pi->src_mac) &&
+                       memcmp(pi->src_mac, g_gateway_mac, 6) != 0 &&
+                       memcmp(pi->src_mac, g_local_mac, 6) != 0);
+        if (ip_mis || mac_mis) {
+            ids_ip_to_str(g_gateway_ip, gw_s, sizeof(gw_s));
+            snprintf(desc, sizeof(desc),
+                     "DHCP ag gecidi kimligini (%s) kullaniyor ama %s%s%s "
+                     "- evil twin/MITM (DHCP relay de olabilir)",
+                     gw_s,
+                     ip_mis ? "kaynak IP farkli" : "",
+                     (ip_mis && mac_mis) ? " ve " : "",
+                     mac_mis ? "kaynak MAC farkli" : "");
+            snprintf(key, sizeof(key), "DHCP|ID|%u", sid);
+            t = ids_tracker_get(key);
+            ids_raise_or_update("DHCP Ag Gecidi Kimligi Uyusmuyor (Evil Twin)",
+                                mac_mis ? "KRITIK" : "ORTA",
+                                mac_mis ? SCORE_KRITIK : SCORE_ORTA,
+                                pi, desc,
+                                IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET, t);
+        }
+    }
+}
+
 static void ids_check_rules(const IdsPktInfo *pi) {
     char key[96];
     IdsTracker *t;
@@ -2495,6 +3250,10 @@ static void ids_check_rules(const IdsPktInfo *pi) {
      * eşikler ölçeklenir (küçük ağlarda normal trafik tarama gibi
      * görünebileceğinden). */
     double am = ids_adaptive_multiplier();
+
+    /* ---------- 0. Yeni siniflar: duz metin kimlik bilgisi + DHCP ---------- */
+    ids_check_cleartext_creds(pi);
+    ids_check_dhcp(pi);
 
     /* ---------- 1. ARP Zehirlenmesi (sahte gateway) ---------- */
     if (pi->is_arp && pi->arp_opcode == 2 && g_gateway_mac_valid &&
@@ -3103,6 +3862,11 @@ void ids_init(void) {
     g_dedup_count = 0;
     memset(g_malport, 0, sizeof(g_malport));
     g_malport_count = 0;
+    /* Duz metin kimlik bilgisi oturumlari + DHCP sunucu tabani */
+    memset(g_cw_sess, 0, sizeof(g_cw_sess));
+    g_cw_sess_count = 0;
+    memset(g_dhcp_srv, 0, sizeof(g_dhcp_srv));
+    g_dhcp_srv_count = 0;
     g_ids.suppressed_fps = 0;
     memset(g_bindings, 0, sizeof(g_bindings));
     g_binding_count = 0;
@@ -3128,7 +3892,7 @@ void ids_init(void) {
     g_ids.active_flows = 0;
     g_ids.host_count = 0;
     g_ids.running = 1;
-    g_ids.rule_count = 20;
+    g_ids.rule_count = 22;   /* +2: duz metin kimlik bilgisi, DHCP/evil twin */
     /* Izleme kapsami varsayilan: BOS = hicbir sey izlenmez. GUI listesi
      * bos oldugu surece IDS pasif kalir. */
     g_scope_count = 0;

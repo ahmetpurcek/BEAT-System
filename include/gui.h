@@ -58,6 +58,7 @@ typedef enum {
     TAB_SIPHON,     /* SIPHON — paket yakalama ve analiz */
     TAB_SONAR,      /* SONAR — port ve servis tarayici */
     TAB_ARBITER,    /* ARBITER — kural, bloklama ve hiz sinirlama */
+    TAB_AEGIS,      /* AEGIS — otonom mudahale ve kural motoru (Mini SOAR) */
     TAB_SENTINEL,   /* SENTINEL — otonom kamera kesif ve denetim hatti */
     TAB_COUNT
 } GuiTab;

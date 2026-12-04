@@ -1211,3 +1211,36 @@ void atlas_update(const ScanResults *scan,
         }
     }
 }
+
+int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
+    if (!g_at_inited || !out || max_count <= 0) return 0;
+    double now = at_now_sec();
+    platform_mutex_lock(&g_at_lock);
+    double rdt = now - g_at_last_rate_ts;
+    if (rdt >= 0.9) {
+        float inv = (float)(1.0 / rdt);
+        for (int i = 0; i < g_at_host_n; i++) {
+            g_at_hosts[i].bps_out = g_at_hosts[i].bps_out * 0.45f +
+                                    ((float)g_at_hosts[i].win_tx_bytes * inv) * 0.55f;
+            g_at_hosts[i].bps_in  = g_at_hosts[i].bps_in * 0.45f +
+                                    ((float)g_at_hosts[i].win_rx_bytes * inv) * 0.55f;
+            g_at_hosts[i].pps     = g_at_hosts[i].pps * 0.45f +
+                                    ((float)g_at_hosts[i].win_pkts * inv) * 0.55f;
+            g_at_hosts[i].win_tx_bytes = 0;
+            g_at_hosts[i].win_rx_bytes = 0;
+            g_at_hosts[i].win_pkts = 0;
+        }
+        g_at_last_rate_ts = now;
+    }
+    int n = 0;
+    for (int i = 0; i < g_at_host_n && n < max_count; i++) {
+        if (now - g_at_hosts[i].last_ts > 15.0) continue;
+        snprintf(out[n].ip, sizeof(out[n].ip), "%s", g_at_hosts[i].ip);
+        out[n].bps_out = g_at_hosts[i].bps_out;
+        out[n].bps_in  = g_at_hosts[i].bps_in;
+        out[n].pps     = g_at_hosts[i].pps;
+        n++;
+    }
+    platform_mutex_unlock(&g_at_lock);
+    return n;
+}

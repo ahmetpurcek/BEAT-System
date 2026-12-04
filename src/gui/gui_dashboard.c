@@ -76,10 +76,12 @@ void draw_header(int W) {
 
   /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
-                            "SONAR", "ARBITER", "SENTINEL"};
-  int font_sz = (W < 960) ? 10 : 11;
-  float tab_sp = 1.0f;
-  int tab_gap = (W < 1080) ? 12 : 20;
+                            "SONAR", "ARBITER", "AEGIS", "SENTINEL"};
+  AegisStats aegis_hdr;
+  aegis_get_stats(&aegis_hdr);
+  int font_sz = (W < 1020) ? 10 : 11;
+  float tab_sp = 0.9f;
+  int tab_gap = (W < 1140) ? 11 : 17;
   int tws[TAB_COUNT];
   int total_tabs_w = 0;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
@@ -119,7 +121,15 @@ void draw_header(int W) {
       }
     }
 
-    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      if (i == (int)TAB_AEGIS) {
+        if (aegis_hdr.pending_count > 0) {
+          draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.5f, COLOR_ACCENT2, 1);
+        } else if (aegis_hdr.active_count > 0) {
+          draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.3f, COLOR_GREEN, 0);
+        }
+      }
+
+      if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       g_active_tab = i;
       if (i == TAB_DASHBOARD) {
         g_selected_device_ip[0] = '\0';

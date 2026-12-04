@@ -19,6 +19,7 @@
 #include "cve_db.h"
 #include "arbiter.h"
 #include "atlas.h"
+#include "aegis.h"
 #include "utils.h"
 #include "sentinel_discovery.h"
 #include "sentinel_access.h"
@@ -132,6 +133,7 @@ void capture_start_for(const char *ip);
 void draw_panel_warden(int W, int H);
 void dui_job_shutdown(void);
 void draw_panel_arbiter(int W, int H);
+void draw_panel_aegis(int W, int H);
 void draw_panel_siphon(int W, int H);
 void draw_panel_sonar(int W, int H);
 void gui_sonar_cleanup(void);

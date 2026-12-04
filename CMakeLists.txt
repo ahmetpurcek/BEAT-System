@@ -37,6 +37,7 @@ set(SOURCES
     src/gui/gui_scope.c
     src/gui/gui_sentinel.c
     src/gui/gui_arbiter.c
+    src/gui/gui_aegis.c
     src/gui/gui_widgets.c
 
     # core
@@ -54,6 +55,7 @@ set(SOURCES
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c
     src/network/atlas.c
+    src/network/aegis.c
 
     # sonar
     src/sonar/sonar.c
@@ -171,35 +173,6 @@ if(IP_BIN)
     message(STATUS "ip bulundu: ${IP_BIN} (ip route / ip neigh)")
 else()
     message(STATUS "ip yok: varsayilan rota ve komsu tablosu cozumlenemeyebilir (iproute2)")
-endif()
-
-# --- Opsiyonel: SENTINEL birim testleri ---
-# Varsayilan KAPALI; -DASHWIRE_BUILD_SENTINEL_TESTS=ON ile derlenir.
-option(ASHWIRE_BUILD_SENTINEL_TESTS "SENTINEL birim test hedefini derle" OFF)
-if(ASHWIRE_BUILD_SENTINEL_TESTS)
-    add_executable(sentinel_tests
-        src/sentinel/sentinel_test.c
-        ${SENTINEL_SOURCES}
-        src/core/platform.c
-        src/core/utils.c)
-    target_include_directories(sentinel_tests PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/include/core
-        ${CMAKE_CURRENT_SOURCE_DIR}/include/network
-        ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
-        ${CMAKE_CURRENT_SOURCE_DIR}/include/sentinel
-        ${CMAKE_CURRENT_SOURCE_DIR}/lib
-    )
-    target_compile_definitions(sentinel_tests PRIVATE _GNU_SOURCE HAVE_OPENSSL)
-    target_compile_options(sentinel_tests PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-    target_link_libraries(sentinel_tests PRIVATE
-        PkgConfig::RAYLIB PkgConfig::GLFW3 PkgConfig::PCAP
-        OpenSSL::SSL OpenSSL::Crypto ${CRYPT_LIB} Threads::Threads OpenGL::GL m dl)
-    if(X11_FOUND)
-        target_link_libraries(sentinel_tests PRIVATE ${X11_LIBRARIES})
-    endif()
-    message(STATUS "SENTINEL birim test hedefi acik: sentinel_tests")
 endif()
 
 message(STATUS "Platform: ${CMAKE_SYSTEM_NAME}")

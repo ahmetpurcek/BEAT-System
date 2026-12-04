@@ -170,4 +170,14 @@ void atlas_update(const ScanResults *scan,
                   int show_external, AtlasLayoutMode layout,
                   float dt, AtlasGraph *out);
 
+/* ===== Canli trafik hizlari (AEGIS trafik esigi tetikleyicisi icin) ===== */
+typedef struct {
+    char  ip[MAX_IP_LEN];
+    float bps_out;
+    float bps_in;
+    float pps;
+} AtlasHostRate;
+
+int atlas_get_host_rates(AtlasHostRate *out, int max_count);
+
 #endif /* ATLAS_H */

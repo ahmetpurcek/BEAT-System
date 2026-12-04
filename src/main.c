@@ -16,6 +16,7 @@
 #include "arp_block.h"
 #include "sonar.h"
 #include "atlas.h"
+#include "aegis.h"
 #include "gui.h"
 #include "sentinel.h"
 #include <stdio.h>
@@ -380,6 +381,7 @@ int main(int argc, char *argv[]) {
     arp_block_init();
     portscan_init();
     atlas_init();
+    aegis_init();
 
     /* Otonom ağ taramasını başlat */
     scanner_start_auto_scan(15);
@@ -395,6 +397,7 @@ int main(int argc, char *argv[]) {
     /* Temizlik */
     gui_cleanup();
     arp_spoof_stop();
+    aegis_cleanup();
     arp_block_cleanup();
     portscan_cleanup();
     atlas_cleanup();

@@ -9,6 +9,15 @@
 
 /* ===== Modul durumu ===== */
 GuiTab g_active_tab = TAB_DASHBOARD;
+static double g_aegis_last_tick = -10.0;
+
+static int aegis_wl_set_cb(const char *ip, int add) {
+  if (!ip || !ip[0]) return 0;
+  int has = mon_list_has(ip);
+  if (add && !has) return mon_list_toggle(ip) > 0 ? 1 : 0;
+  if (!add && has) return mon_list_toggle(ip) == 0 ? 1 : 0;
+  return 0;
+}
 
 /* ========== Public API ========== */
 void gui_init(int width, int height) {
@@ -126,6 +135,9 @@ void gui_init(int width, int height) {
 
   /* Kamera kesif/erisim/izleme modulu (backend + yuzeyler) */
   gui_camera_init();
+
+  /* AEGIS izleme listesi kancalari */
+  aegis_set_watchlist_hooks(mon_list_has, aegis_wl_set_cb);
 }
 
 void gui_cleanup(void) {
@@ -218,6 +230,13 @@ void gui_draw(void) {
   /* Kamera modulu: backend durum senkronizasyonu + stream yoklama */
   gui_camera_tick();
 
+  /* AEGIS otonom mudahale motoru: her 0.5 sn'de tum sensorleri degerlendir + TTL */
+  if (now - g_aegis_last_tick >= 0.5) {
+    aegis_tick(&g_scan);
+    blocklist_refresh();
+    g_aegis_last_tick = now;
+  }
+
   BeginDrawing();
   ClearBackground(COLOR_BG);
 
@@ -250,6 +269,9 @@ void gui_draw(void) {
     break;
   case TAB_ARBITER:
     draw_panel_arbiter(V_WIDTH, V_HEIGHT);
+    break;
+  case TAB_AEGIS:
+    draw_panel_aegis(V_WIDTH, V_HEIGHT);
     break;
   case TAB_SENTINEL:
     draw_panel_sentinel(V_WIDTH, V_HEIGHT);

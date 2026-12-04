@@ -108,9 +108,6 @@ static void ag_fmt_trigger_summary(const AegisRule *r, char *out, size_t sz) {
         snprintf(out, sz, "Trafik ≥ %.0f KB/s (%.1f MB/s)",
                  r->threshold_val, r->threshold_val / 1024.0f);
         break;
-    case AEGIS_TRG_NEW_CAMERA:
-        snprintf(out, sz, "SENTINEL Yeni Kamera · Güven ≥ %%%d", r->min_conf);
-        break;
     default:
         snprintf(out, sz, "-");
         break;
@@ -337,13 +334,13 @@ static int ag_draw_rule_editor(int x, int y, int w) {
         g_ed_edit_box = (g_ed_edit_box == 1) ? 0 : 1;
     cy += 26;
 
-    /* Satir 2: Tetikleyici Turu (6 cip) */
+    /* Satir 2: Tetikleyici Turu (5 cip) */
     DrawTextC("EĞER:", cx, cy + 5, 8, COLOR_ACCENT2);
     static const char *const t_lbls[AEGIS_TRG_COUNT] = {
-        "WARDEN", "YENİ MAC", "DOMAİN", "SONAR CVE", "TRAFİK", "KAMERA"
+        "WARDEN", "YENİ MAC", "DOMAİN", "SONAR CVE", "TRAFİK"
     };
     int tx = cx + 48;
-    int tw_each = (cw - 48 - 5 * 4) / 6;
+    int tw_each = (cw - 48 - 4 * 4) / 5;
     if (tw_each < 54) tw_each = 54;
     for (int i = 0; i < AEGIS_TRG_COUNT; i++) {
         if (ui_toggle_chip((Rectangle){(float)tx, (float)cy, (float)tw_each, 19},
@@ -435,17 +432,6 @@ static int ag_draw_rule_editor(int x, int y, int w) {
                                COLOR_ACCENT2, 1, 7))
                 g_ed_rule.threshold_val = ths[k];
             px += 62;
-        }
-    } else if (g_ed_rule.trigger == AEGIS_TRG_NEW_CAMERA) {
-        DrawTextC("Kamera Min Güven:", cx, cy + 5, 8, COLOR_TEXT_SEC);
-        px = cx + 104;
-        static const int cfs[3] = {30, 50, 70};
-        static const char *const cfl[3] = {"%30+", "%50+", "%70+"};
-        for (int k = 0; k < 3; k++) {
-            if (ui_toggle_chip((Rectangle){(float)px, (float)cy, 46, 19},
-                               cfl[k], g_ed_rule.min_conf == cfs[k], COLOR_SOFT_ORANGE, 1, 7))
-                g_ed_rule.min_conf = cfs[k];
-            px += 50;
         }
     }
     cy += 26;

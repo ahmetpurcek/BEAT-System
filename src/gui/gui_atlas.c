@@ -159,7 +159,6 @@ static Color at_node_accent(const AtlasNode *nd) {
     if (nd->is_local)                    return COLOR_ACCENT;
     if (nd->is_gateway)                  return COLOR_ACCENT2;
     if (nd->is_mitm_target)              return COLOR_ACCENT2;
-    if (nd->is_camera)                   return COLOR_SOFT_ORANGE;
     if (nd->is_monitored)                return COLOR_GREEN;
     return (Color){142, 148, 158, 255};
 }
@@ -785,8 +784,6 @@ static void at_draw_projected_labels(const AtlasGraph *g, Camera3D cam,
             snprintf(tag, sizeof(tag), "GW · %s", nd->ip);
         } else if (nd->is_local) {
             snprintf(tag, sizeof(tag), "BU CİHAZ · %s", nd->ip);
-        } else if (nd->is_camera) {
-            snprintf(tag, sizeof(tag), "CAM · %s", nd->ip);
         } else {
             snprintf(tag, sizeof(tag), "%s", nd->ip);
         }
@@ -1025,7 +1022,7 @@ static int at_draw_inspector_node(int rx, int ry, int rw, int rh,
     /* Motorlar arasi 360 telemetri */
     ui_section_header(cx, cy, cw, "360° MOTOR TELEMETRİSİ", COLOR_SOFT_ORANGE, "", COLOR_TEXT_DIM);
     cy += 15;
-    int tel_h = 92;
+    int tel_h = 77;
     if (nd->top_domain_count > 0) tel_h += 14 + nd->top_domain_count * 12;
     if (cy + tel_h > ry + rh - 122) tel_h = (ry + rh - 122) - cy;
     if (tel_h < 68) tel_h = 68;
@@ -1064,16 +1061,6 @@ static int at_draw_inspector_node(int rx, int ry, int rw, int rh,
                  nd->arb_rule_count, nd->arb_hits);
     DrawTextC("ARBITER", cx + 8, ty, 7, nd->arb_rule_count > 0 || nd->is_rate_limited ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
     ui_clip_text(cx + 56, ty, 7, COLOR_TEXT_SEC, cw - 64, aline);
-    ty += 15;
-    /* SENTINEL */
-    char cline[96];
-    if (nd->is_camera)
-        snprintf(cline, sizeof(cline), "IP Kamera (güven %%%d%s)",
-                 nd->cam_confidence, nd->cam_has_onvif ? ", ONVIF" : "");
-    else
-        snprintf(cline, sizeof(cline), "Kamera imzası yok");
-    DrawTextC("SENTINEL", cx + 8, ty, 7, nd->is_camera ? COLOR_SOFT_ORANGE : COLOR_TEXT_DIM);
-    ui_clip_text(cx + 56, ty, 7, COLOR_TEXT_SEC, cw - 64, cline);
     ty += 15;
     /* DURUM */
     char dline[96];
@@ -1131,26 +1118,14 @@ static int at_draw_inspector_node(int rx, int ry, int rw, int rh,
         }
         cy += bh + 5;
 
-        /* Satir 3: Politika (ARBITER) & Kamera/Odak */
+        /* Satir 3: Politika (ARBITER) & Odak */
         if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)bw, (float)bh},
                           "ARBITER YÖNET", COLOR_ACCENT, !nd->is_gateway, 7)) {
             gui_arbiter_focus_ip(nd->ip);
         }
-        if (nd->is_camera) {
-            if (ui_action_btn((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, (float)bh},
-                              "SENTINEL'DE AÇ", COLOR_SOFT_ORANGE, 1, 7)) {
-                g_active_tab = TAB_SENTINEL;
-            }
-            cy += bh + 5;
-            if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)cw, (float)bh},
-                              "3D DÜĞÜME ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
-                at_focus_node(nd);
-            }
-        } else {
-            if (ui_action_btn((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, (float)bh},
-                              "DÜĞÜME ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
-                at_focus_node(nd);
-            }
+        if (ui_action_btn((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, (float)bh},
+                          "DÜĞÜME ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
+            at_focus_node(nd);
         }
     } else {
         /* WAN / Dis Hedef icin sadece kamera odaklama */

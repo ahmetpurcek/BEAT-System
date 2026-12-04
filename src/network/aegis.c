@@ -2,7 +2,7 @@
  * aegis.c — AEGIS Otonom Mudahale & Kural Motoru (Mini SOAR)
  *
  * Tum Ashwire sensorlerini (WARDEN, arp_scanner, ARBITER/SIPHON, SONAR,
- * SENTINEL, ATLAS) periyodik olarak degerlendirir; guvenli, geri alinabilir,
+ * ATLAS) periyodik olarak degerlendirir; guvenli, geri alinabilir,
  * sureli (TTL) ve kalici (disk) kurallarla mudahale eder.
  */
 #include "aegis.h"
@@ -11,7 +11,6 @@
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
-#include "sentinel_discovery.h"
 #include "atlas.h"
 
 #include <ctype.h>
@@ -26,7 +25,6 @@
 #include <unistd.h>
 
 #define AG_COOL_MAX    256
-#define AG_SEEN_CAM    128
 
 typedef struct {
     int    rule_id;
@@ -52,9 +50,6 @@ static int                 g_ag_safe_n = 0;
 static char                g_ag_base_macs[AEGIS_MAX_BASELINE][MAX_MAC_LEN];
 static int                 g_ag_base_n = 0;
 static int                 g_ag_base_ready = 0;
-
-static char                g_ag_seen_cams[AG_SEEN_CAM][MAX_IP_LEN];
-static int                 g_ag_seen_cam_n = 0;
 
 static AgCooldown          g_ag_cools[AG_COOL_MAX];
 static int                 g_ag_cool_n = 0;
@@ -1011,7 +1006,7 @@ void aegis_tick(const ScanResults *scan) {
     if (mode == AEGIS_MODE_OFF || rn <= 0) return;
 
     /* Hangi tetikleyici turleri aktif kurallarda var? (yalnizca gerekenleri cek) */
-    int need_ids = 0, need_dev = 0, need_dom = 0, need_cve = 0, need_trf = 0, need_cam = 0;
+    int need_ids = 0, need_dev = 0, need_dom = 0, need_cve = 0, need_trf = 0;
     for (int i = 0; i < rn; i++) {
         if (!rules[i].enabled) continue;
         switch (rules[i].trigger) {
@@ -1020,7 +1015,6 @@ void aegis_tick(const ScanResults *scan) {
         case AEGIS_TRG_DOMAIN:        need_dom = 1; break;
         case AEGIS_TRG_SONAR_CVE:     need_cve = 1; break;
         case AEGIS_TRG_TRAFFIC_SPIKE: need_trf = 1; break;
-        case AEGIS_TRG_NEW_CAMERA:    need_cam = 1; break;
         default: break;
         }
     }
@@ -1168,37 +1162,6 @@ void aegis_tick(const ScanResults *scan) {
                 snprintf(det, sizeof(det), "Trafik patlaması: %.0f KB/s (eşik %.0f KB/s, %.0f pkt/s)",
                          total_kbps, lim, rates[h].pps);
                 ag_fire_candidate(&rules[r], rates[h].ip, mac, "", det,
-                                  gw_ip, local_ip, now_mono);
-            }
-        }
-    }
-
-    /* 4F. SENTINEL Yeni IP Kamera Kesfi */
-    if (need_cam) {
-        static CameraDevice cams[64];
-        int cn = sentinel_discovery_get_cameras(cams, 64);
-        for (int c = 0; c < cn; c++) {
-            if (!cams[c].ip[0]) continue;
-            int seen = 0;
-            platform_mutex_lock(&g_ag_lock);
-            for (int k = 0; k < g_ag_seen_cam_n; k++) {
-                if (strcmp(g_ag_seen_cams[k], cams[c].ip) == 0) { seen = 1; break; }
-            }
-            if (!seen && g_ag_seen_cam_n < AG_SEEN_CAM) {
-                snprintf(g_ag_seen_cams[g_ag_seen_cam_n++], MAX_IP_LEN, "%.45s", cams[c].ip);
-            }
-            platform_mutex_unlock(&g_ag_lock);
-            if (seen) continue;
-
-            for (int r = 0; r < rn; r++) {
-                if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_NEW_CAMERA) continue;
-                if (cams[c].confidence < rules[r].min_conf) continue;
-                char det[192];
-                snprintf(det, sizeof(det), "Yeni IP Kamera (güven %%%d, %s)",
-                         cams[c].confidence,
-                         cams[c].manufacturer[0] ? cams[c].manufacturer :
-                         (cams[c].vendor[0] ? cams[c].vendor : "Bilinmeyen"));
-                ag_fire_candidate(&rules[r], cams[c].ip, cams[c].mac, "", det,
                                   gw_ip, local_ip, now_mono);
             }
         }
@@ -1426,7 +1389,6 @@ const char *aegis_trigger_name(AegisTriggerKind t) {
     case AEGIS_TRG_DOMAIN:        return "Domain / SNI";
     case AEGIS_TRG_SONAR_CVE:     return "SONAR CVE / Port";
     case AEGIS_TRG_TRAFFIC_SPIKE: return "Trafik Patlaması";
-    case AEGIS_TRG_NEW_CAMERA:    return "Yeni IP Kamera";
     default:                      return "Bilinmeyen";
     }
 }

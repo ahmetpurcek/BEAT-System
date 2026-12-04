@@ -2,7 +2,7 @@
  * aegis.h — AEGIS Otonom Mudahale & Kural Motoru (Mini SOAR)
  *
  * Ashwire'in tum gozlerini (WARDEN IDS, arp_scanner, SIPHON/ARBITER domain
- * gozlemleri, SONAR CVE/port, SENTINEL kamera kesfi, ATLAS canli trafik)
+ * gozlemleri, SONAR CVE/port, ATLAS canli trafik)
  * tum elleriyle (ARP KES, ARBITER BLOCKLIST, RATE LIMITER, IZLEME LISTESI,
  * SONAR tarama, adli PCAP kaydi) geri alinabilir ve guvenli kurallarla baglar.
  *
@@ -43,7 +43,6 @@ typedef enum {
     AEGIS_TRG_DOMAIN        = 2,  /* ARBITER / SIPHON domain/SNI gozlemi */
     AEGIS_TRG_SONAR_CVE     = 3,  /* SONAR kritik CVE (CVSS) veya riskli port */
     AEGIS_TRG_TRAFFIC_SPIKE = 4,  /* Canli trafik patlamasi (KB/s esigi) */
-    AEGIS_TRG_NEW_CAMERA    = 5,  /* SENTINEL yeni IP kamera tespiti */
     AEGIS_TRG_COUNT
 } AegisTriggerKind;
 

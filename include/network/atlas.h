@@ -2,7 +2,7 @@
  * atlas.h — ATLAS Canli 3D Ag Topolojisi & Trafik Graf Motoru
  *
  * Tum Ashwire motorlarindan (arp_scanner, siphon, warden, sonar, arbiter,
- * arbiter_ratelimit, arp_block, sentinel) gercek zamanli verileri birlestirip
+ * arbiter_ratelimit, arp_block) gercek zamanli verileri birlestirip
  * 3D dugum/baglanti/paket-nabzi grafi uretir.
  */
 #ifndef ATLAS_H
@@ -53,7 +53,6 @@ typedef struct {
     int           is_mitm_target;
     int           is_blocked;            /* ARP kara delik (KES) */
     int           is_rate_limited;
-    int           is_camera;
 
     /* Canli trafik (siphon kancasindan) */
     uint64_t      tx_bytes;
@@ -88,11 +87,6 @@ typedef struct {
     int           rl_up_kbps;
     char          top_domains[ATLAS_TOP_DOMAINS][64];
     int           top_domain_count;
-
-    /* SENTINEL */
-    int           cam_confidence;
-    int           cam_rtsp_port;
-    int           cam_has_onvif;
 
     /* Birlesik risk skoru (0-100) */
     int           risk_score;

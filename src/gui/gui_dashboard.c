@@ -76,7 +76,7 @@ void draw_header(int W) {
 
   /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
-                            "SONAR", "ARBITER", "AEGIS", "SENTINEL"};
+                            "SONAR", "ARBITER", "AEGIS"};
   AegisStats aegis_hdr;
   aegis_get_stats(&aegis_hdr);
   int font_sz = (W < 1020) ? 10 : 11;

@@ -133,9 +133,6 @@ void gui_init(int width, int height) {
     GuiSetFont(g_custom_font);
   }
 
-  /* Kamera kesif/erisim/izleme modulu (backend + yuzeyler) */
-  gui_camera_init();
-
   /* AEGIS izleme listesi kancalari */
   aegis_set_watchlist_hooks(mon_list_has, aegis_wl_set_cb);
 }
@@ -144,7 +141,6 @@ void gui_cleanup(void) {
   gui_atlas_cleanup();
   gui_sonar_cleanup();
   dui_job_shutdown();
-  gui_camera_cleanup();
   if (g_custom_font.texture.id > 0)
     UnloadFont(g_custom_font);
   CloseWindow();
@@ -227,9 +223,6 @@ void gui_draw(void) {
     g_last_refresh = now;
   }
 
-  /* Kamera modulu: backend durum senkronizasyonu + stream yoklama */
-  gui_camera_tick();
-
   /* AEGIS otonom mudahale motoru: her 0.5 sn'de tum sensorleri degerlendir + TTL */
   if (now - g_aegis_last_tick >= 0.5) {
     aegis_tick(&g_scan);
@@ -272,9 +265,6 @@ void gui_draw(void) {
     break;
   case TAB_AEGIS:
     draw_panel_aegis(V_WIDTH, V_HEIGHT);
-    break;
-  case TAB_SENTINEL:
-    draw_panel_sentinel(V_WIDTH, V_HEIGHT);
     break;
   default:
     break;

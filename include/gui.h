@@ -3,7 +3,7 @@
  *
  * Ashwire arayuzu:
  *  - Koyu gri zemin, siyah paneller, kirmizi ve koyu sari aksan
- *  - Sekmeler: DASHBOARD / WARDEN / SIPHON / SONAR / ARBITER / SENTINEL
+ *  - Sekmeler: DASHBOARD / ATLAS / WARDEN / SIPHON / SONAR / ARBITER / AEGIS
  *  - Tum backend yuzeyi cizilir: ag taramasi, WARDEN IDS alarmlari,
  *    SIPHON paket yakalama (Wireshark-tarzi PDU + hex), SONAR port taramasi + CVE.
  */
@@ -59,11 +59,10 @@ typedef enum {
     TAB_SONAR,      /* SONAR — port ve servis tarayici */
     TAB_ARBITER,    /* ARBITER — kural, bloklama ve hiz sinirlama */
     TAB_AEGIS,      /* AEGIS — otonom mudahale ve kural motoru (Mini SOAR) */
-    TAB_SENTINEL,   /* SENTINEL — otonom kamera kesif ve denetim hatti */
     TAB_COUNT
 } GuiTab;
 
-/* ========== Paylasilan cizim baglami (gui_camera vb. moduller icin) ========== */
+/* ========== Paylasilan cizim baglami (alt GUI modulleri icin) ========== */
 Font  gui_font(void);   /* aktif TTF (yoksa texture.id==0) */
 float gui_scale(void);  /* mantiksal->fiziksel olcek (Camera2D zoom) */
 

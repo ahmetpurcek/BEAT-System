@@ -1,9 +1,8 @@
 /*
  * atlas.c — ATLAS Canli 3D Ag Topolojisi & Trafik Graf Motoru
  *
- * Paket yakalama (siphon), ARP tarayici, WARDEN IDS, SONAR, ARBITER,
- * ARP kara delik ve SENTINEL kamera kesfi verilerini birlestirerek
- * gercek zamanli 3D topoloji grafi uretir.
+ * Paket yakalama (siphon), ARP tarayici, WARDEN IDS, SONAR, ARBITER ve
+ * ARP kara delik verilerini birlestirerek gercek zamanli 3D topoloji grafi uretir.
  */
 #include "atlas.h"
 #include "warden.h"
@@ -11,7 +10,6 @@
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
-#include "sentinel_discovery.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -157,10 +155,9 @@ static int at_ci_contains(const char *hay, const char *needle) {
     return 0;
 }
 
-static AtlasNodeKind at_classify_kind(const Device *d, int is_cam) {
+static AtlasNodeKind at_classify_kind(const Device *d) {
     if (d->is_gateway) return ATLAS_NODE_GATEWAY;
     if (d->is_local)   return ATLAS_NODE_LOCAL;
-    if (is_cam)        return ATLAS_NODE_CAMERA;
 
     if (at_ci_contains(d->type, "kamera") || at_ci_contains(d->type, "cam") ||
         at_ci_contains(d->vendor, "hikvision") || at_ci_contains(d->vendor, "dahua") ||
@@ -552,13 +549,11 @@ void atlas_update(const ScanResults *scan,
     static PortScanTargetSummary ps_sums[64];
     static ArbiterObs            arb_obs[256];
     static ArbiterRateLimitRule  rl_rules[ARB_RL_MAX];
-    static CameraDevice          cams[64];
     static double                last_aux_ts = -10.0;
     static int                   ids_alert_n = 0;
     static int                   ps_n = 0;
     static int                   obs_n = 0;
     static int                   rl_n = 0;
-    static int                   cam_n = 0;
     static int                   rule_n = 0;
     static ArbiterRule           arb_rules[256];
 
@@ -569,7 +564,6 @@ void atlas_update(const ScanResults *scan,
         obs_n = arbiter_observations(arb_obs, 256);
         rl_n = 0;
         arbiter_ratelimit_list(rl_rules, ARB_RL_MAX, &rl_n);
-        cam_n = sentinel_discovery_get_cameras(cams, 64);
         int rc = arbiter_rule_count();
         if (rc > 256) rc = 256;
         rule_n = 0;
@@ -602,12 +596,6 @@ void atlas_update(const ScanResults *scan,
         if (!d->ip[0]) continue;
         if (at_find_node(out, d->ip) >= 0) continue;
 
-        /* Kamera tespiti (SENTINEL'den) */
-        int cam_idx = -1;
-        for (int c = 0; c < cam_n; c++) {
-            if (strcmp(cams[c].ip, d->ip) == 0) { cam_idx = c; break; }
-        }
-
         AtlasNode *nd = &out->nodes[out->node_count];
         int ni = out->node_count++;
         out->lan_count++;
@@ -618,11 +606,10 @@ void atlas_update(const ScanResults *scan,
         snprintf(nd->vendor, sizeof(nd->vendor), "%s", d->vendor);
         snprintf(nd->hostname, sizeof(nd->hostname), "%s", d->hostname);
         snprintf(nd->device_type, sizeof(nd->device_type), "%s",
-                 (cam_idx >= 0) ? "IP Kamera" : (d->type[0] ? d->type : "Ağ Cihazı"));
+                 d->type[0] ? d->type : "Ağ Cihazı");
         nd->is_gateway = d->is_gateway;
         nd->is_local   = d->is_local;
-        nd->is_camera  = (cam_idx >= 0);
-        nd->kind       = at_classify_kind(d, cam_idx >= 0);
+        nd->kind       = at_classify_kind(d);
 
         if (d->is_gateway) {
             out->gw_idx = ni;
@@ -730,13 +717,6 @@ void atlas_update(const ScanResults *scan,
                 snprintf(nd->top_domains[nd->top_domain_count++], 64, "%.63s",
                          arb_obs[o].domain);
             }
-        }
-
-        /* SENTINEL fuzyonu */
-        if (cam_idx >= 0) {
-            nd->cam_confidence = cams[cam_idx].confidence;
-            nd->cam_rtsp_port  = cams[cam_idx].rtsp_port;
-            nd->cam_has_onvif  = cams[cam_idx].has_onvif;
         }
 
         /* Birlesik 0-100 risk skoru */

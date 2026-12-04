@@ -10,19 +10,6 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Kaynak dosyalar
-set(SENTINEL_SOURCES
-    src/sentinel/sentinel_net.c
-    src/sentinel/sentinel_discovery.c
-    src/sentinel/sentinel_vuln.c
-    src/sentinel/sentinel_access.c
-    src/sentinel/sentinel_video.c
-    src/sentinel/sentinel_core.c
-    src/sentinel/sentinel_proto.c
-    src/sentinel/sentinel_exploit.c
-    src/sentinel/sentinel_fuzz.c
-    src/sentinel/sentinel_fw.c
-)
-
 set(SOURCES
     # kok
     src/main.c
@@ -35,7 +22,6 @@ set(SOURCES
     src/gui/gui_siphon.c
     src/gui/gui_sonar.c
     src/gui/gui_scope.c
-    src/gui/gui_sentinel.c
     src/gui/gui_arbiter.c
     src/gui/gui_aegis.c
     src/gui/gui_widgets.c
@@ -61,9 +47,6 @@ set(SOURCES
     src/sonar/sonar.c
     src/sonar/service_probe.c
     src/sonar/cve_db.c
-
-    # sentinel
-    ${SENTINEL_SOURCES}
 )
 
 # Hedef
@@ -77,7 +60,6 @@ target_include_directories(ashwire PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include/core
     ${CMAKE_CURRENT_SOURCE_DIR}/include/network
     ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/sentinel
     ${CMAKE_CURRENT_SOURCE_DIR}/lib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/gui
 )
@@ -106,32 +88,15 @@ message(STATUS "GLFW bulundu: ${GLFW3_VERSION} (raylib pencere arka ucu)")
 pkg_check_modules(PCAP REQUIRED IMPORTED_TARGET libpcap)
 target_link_libraries(ashwire PRIVATE PkgConfig::PCAP)
 
-# OpenSSL (QUIC Initial SNI + kamera TLS + sentinel_net MD5/SHA1). Zorunlu:
-# sentinel_net.c kriptografisi artik OpenSSL EVP kullanir.
+# OpenSSL (QUIC Initial SNI cikarimi — opsiyonel; libcrypto varsa aktif)
 find_package(OpenSSL)
-if(NOT OpenSSL_FOUND)
-    message(FATAL_ERROR
-        "OpenSSL bulunamadi (libssl-dev).\n"
-        "  sentinel_net.c artik MD5/SHA1 icin OpenSSL EVP kullaniyor,\n"
-        "  bu yuzden opsiyonel degil, zorunlu bagimlilik.\n"
-        "  Debian/Kali: sudo apt install libssl-dev")
+if(OpenSSL_FOUND)
+    target_compile_definitions(ashwire PRIVATE HAVE_OPENSSL)
+    target_link_libraries(ashwire PRIVATE OpenSSL::Crypto)
+    message(STATUS "OpenSSL bulundu: QUIC SNI cikarimi aktif")
+else()
+    message(STATUS "OpenSSL yok: derleme surer; QUIC SNI cikarimi devre disi")
 endif()
-target_compile_definitions(ashwire PRIVATE HAVE_OPENSSL)
-target_link_libraries(ashwire PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-message(STATUS "OpenSSL bulundu: QUIC SNI + kamera TLS sondasi + sentinel_net kriptografisi aktif")
-
-# libcrypt / libxcrypt. sentinel_fw.c crypt(3) ve crypt.h kullanir;
-# modern glibc crypt() saglamaz, bu yuzden eksikse link kirilir.
-find_path(CRYPT_INCLUDE_DIR crypt.h)
-find_library(CRYPT_LIB crypt)
-if(NOT CRYPT_INCLUDE_DIR OR NOT CRYPT_LIB)
-    message(FATAL_ERROR
-        "libcrypt bulunamadi (crypt.h + liblibcrypt).\n"
-        "  Debian/Kali: sudo apt install libcrypt-dev")
-endif()
-target_include_directories(ashwire PRIVATE ${CRYPT_INCLUDE_DIR})
-target_link_libraries(ashwire PRIVATE ${CRYPT_LIB})
-message(STATUS "libcrypt bulundu: ${CRYPT_LIB}")
 
 # Threads (pthread) — build-essential icindeki libc ile gelir
 find_package(Threads REQUIRED)
@@ -154,13 +119,6 @@ endif()
 target_link_libraries(ashwire PRIVATE m dl)
 
 # --- Calisma zamani araclari (derlemeyi durdurmaz) ---
-find_program(FFMPEG_BIN ffmpeg)
-if(FFMPEG_BIN)
-    message(STATUS "ffmpeg bulundu: ${FFMPEG_BIN} (canli izleme / kayit / snapshot)")
-else()
-    message(STATUS "ffmpeg yok: derleme surer; canli kamera goruntusu acilamaz")
-endif()
-
 find_program(IPTABLES_BIN iptables)
 if(IPTABLES_BIN)
     message(STATUS "iptables bulundu: ${IPTABLES_BIN} (Arbiter ASHWIRE_SB zinciri)")

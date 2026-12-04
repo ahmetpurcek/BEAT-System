@@ -21,11 +21,6 @@
 #include "atlas.h"
 #include "aegis.h"
 #include "utils.h"
-#include "sentinel_discovery.h"
-#include "sentinel_access.h"
-#include "sentinel_vuln.h"
-#include "sentinel_video.h"
-#include "sentinel.h"
 #include "raygui.h"
 #include <math.h>
 #include <stdio.h>
@@ -115,9 +110,6 @@ int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
 int ui_pill_badge(int x, int y, const char *text, int size, Color c);
 int subtab_bar(int W, int x, int y, const char *const *labels,
                const Color *colors, int count, int active);
-void gui_camera_init(void);
-void gui_camera_cleanup(void);
-void gui_camera_tick(void);
 void draw_header(int W);
 void draw_stat_card(Rectangle r, const char *label, const char *value, Color valColor, const char *sub);
 void blocklist_refresh(void);
@@ -144,7 +136,6 @@ Font gui_font(void);
 float gui_scale(void);
 void gui_draw(void);
 void gui_select_device(const char *ip);
-void draw_panel_sentinel(int W, int H);
 
 /* Tum sekmelerde scissor takibi + gelismis GuiTextBox (Ctrl+A/C/X/V + sag tik) */
 #ifndef GUI_WIDGETS_IMPL

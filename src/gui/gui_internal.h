@@ -20,6 +20,7 @@
 #include "arbiter.h"
 #include "atlas.h"
 #include "aegis.h"
+#include "dossier.h"
 #include "utils.h"
 #include "raygui.h"
 #include <math.h>
@@ -126,6 +127,9 @@ void draw_panel_warden(int W, int H);
 void dui_job_shutdown(void);
 void draw_panel_arbiter(int W, int H);
 void draw_panel_aegis(int W, int H);
+void draw_panel_dossier(int W, int H);
+void gui_dossier_focus_ip(const char *ip);
+void gui_dossier_cleanup(void);
 void draw_panel_siphon(int W, int H);
 void draw_panel_sonar(int W, int H);
 void gui_sonar_cleanup(void);

@@ -76,19 +76,25 @@ void draw_header(int W) {
 
   /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
-                            "SONAR", "ARBITER", "AEGIS"};
+                            "SONAR", "ARBITER", "AEGIS", "DOSSIER"};
   AegisStats aegis_hdr;
   aegis_get_stats(&aegis_hdr);
-  int font_sz = (W < 1020) ? 10 : 11;
+  int font_sz = (W < 980) ? 10 : 11;
   float tab_sp = 0.9f;
-  int tab_gap = (W < 1140) ? 11 : 17;
   int tws[TAB_COUNT];
-  int total_tabs_w = 0;
+  int sum_tw = 0;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     tws[i] = ui_text_w_sp(labels[i], font_sz, tab_sp);
-    total_tabs_w += tws[i];
-    if (i + 1 < (int)TAB_COUNT) total_tabs_w += tab_gap;
+    sum_tw += tws[i];
   }
+  int avail_w = fixed_right_bound - left_end - 16;
+  int tab_gap = 24;
+  if ((int)TAB_COUNT > 1) {
+    int max_gap = (avail_w - sum_tw) / ((int)TAB_COUNT - 1);
+    if (max_gap < tab_gap) tab_gap = max_gap;
+  }
+  if (tab_gap < 14) tab_gap = 14;
+  int total_tabs_w = sum_tw + tab_gap * ((int)TAB_COUNT - 1);
 
   int tx = (W - total_tabs_w) / 2;
   if (tx + total_tabs_w > fixed_right_bound)
@@ -96,10 +102,13 @@ void draw_header(int W) {
   if (tx < left_end)
     tx = left_end;
 
+  int hpad = tab_gap / 2 - 1;
+  if (hpad > 7) hpad = 7;
+  if (hpad < 3) hpad = 3;
   int ty = (H - font_sz) / 2;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     int tw = tws[i];
-    Rectangle hit = {(float)(tx - 6), 5.0f, (float)(tw + 12), (float)(H - 10)};
+    Rectangle hit = {(float)(tx - hpad), 5.0f, (float)(tw + hpad * 2), (float)(H - 10)};
     int hover = CheckCollisionPointRec(GetMousePosition(), hit);
 
     if (i == (int)g_active_tab) {
@@ -1051,6 +1060,12 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
     arp_block_get_snapshot(&g_arp_block);
   }
 
+  int dw = ui_text_w("DOSSIER 360°", 8) + 20;
+  Rectangle dbtn = {abtn.x + abtn.width + 8.0f, (float)ay, (float)dw, 22.0f};
+  if (ui_action_btn(dbtn, "DOSSIER 360°", COLOR_ACCENT2, 1, 8)) {
+    gui_dossier_focus_ip(dev->ip);
+  }
+
   const char *hint;
   if (is_gw || is_local)
     hint = "Ağ geçidi ve bu cihaz engellenemez.";
@@ -1063,7 +1078,7 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
   else
     hint = "İzleme veya ağdan kesme için aksiyon seçin.";
 
-  int hx = (int)(abtn.x + abtn.width) + 12;
+  int hx = (int)(dbtn.x + dbtn.width) + 12;
   int hmax = (rx + rw - 10) - hx;
   if (hmax > 80) ui_clip_text(hx, ay + 7, 7, COLOR_TEXT_DIM, hmax, hint);
 }

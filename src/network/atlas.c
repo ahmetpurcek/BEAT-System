@@ -1046,7 +1046,7 @@ void atlas_update(const ScanResults *scan,
         if (rc > 256) rc = 256;
         rule_n = 0;
         for (int i = 0; i < rc; i++) {
-            if (arbiter_get_rule(i, &arb_rules[rule_n])) rule_n++;
+            if (arbiter_get_rule(i, &arb_rules[rule_n]) == 0) rule_n++;
         }
         ag_ev_n = aegis_get_events(ag_events, AEGIS_MAX_EVENTS);
 

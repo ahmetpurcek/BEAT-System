@@ -17,6 +17,7 @@
 #include "sonar.h"
 #include "atlas.h"
 #include "aegis.h"
+#include "dossier.h"
 #include "gui.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -326,6 +327,7 @@ int main(int argc, char *argv[]) {
     portscan_init();
     atlas_init();
     aegis_init();
+    dossier_init();
 
     /* Otonom ağ taramasını başlat */
     scanner_start_auto_scan(15);
@@ -341,6 +343,7 @@ int main(int argc, char *argv[]) {
     /* Temizlik */
     gui_cleanup();
     arp_spoof_stop();
+    dossier_cleanup();
     aegis_cleanup();
     arp_block_cleanup();
     portscan_cleanup();

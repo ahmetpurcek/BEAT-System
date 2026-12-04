@@ -139,6 +139,7 @@ void gui_init(int width, int height) {
 
 void gui_cleanup(void) {
   gui_atlas_cleanup();
+  gui_dossier_cleanup();
   gui_sonar_cleanup();
   dui_job_shutdown();
   if (g_custom_font.texture.id > 0)
@@ -265,6 +266,9 @@ void gui_draw(void) {
     break;
   case TAB_AEGIS:
     draw_panel_aegis(V_WIDTH, V_HEIGHT);
+    break;
+  case TAB_DOSSIER:
+    draw_panel_dossier(V_WIDTH, V_HEIGHT);
     break;
   default:
     break;

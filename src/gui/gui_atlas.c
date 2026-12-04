@@ -1973,8 +1973,12 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
     }
     y += bh + 5;
 
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)cw, (float)bh}, clip_body,
-                         "3D DÜĞÜME ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
+    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)bw, (float)bh}, clip_body,
+                         "DOSSIER 360°", COLOR_GREEN, 1, 7)) {
+        gui_dossier_focus_ip(nd->ip);
+    }
+    if (at_btn_in_scroll((Rectangle){(float)(cx + bw + 6), (float)y, (float)bw, (float)bh}, clip_body,
+                         "3D ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
         at_focus_node(nd);
     }
     y += bh + 6;

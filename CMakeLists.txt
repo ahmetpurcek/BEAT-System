@@ -24,6 +24,7 @@ set(SOURCES
     src/gui/gui_scope.c
     src/gui/gui_arbiter.c
     src/gui/gui_aegis.c
+    src/gui/gui_dossier.c
     src/gui/gui_widgets.c
 
     # core
@@ -42,6 +43,7 @@ set(SOURCES
     src/network/arbiter_ratelimit.c
     src/network/atlas.c
     src/network/aegis.c
+    src/network/dossier.c
 
     # sonar
     src/sonar/sonar.c

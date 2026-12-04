@@ -59,6 +59,7 @@ typedef enum {
     TAB_SONAR,      /* SONAR — port ve servis tarayici */
     TAB_ARBITER,    /* ARBITER — kural, bloklama ve hiz sinirlama */
     TAB_AEGIS,      /* AEGIS — otonom mudahale ve kural motoru (Mini SOAR) */
+    TAB_DOSSIER,    /* DOSSIER — cihaz 360 risk profili ve tek tik rapor */
     TAB_COUNT
 } GuiTab;
 
